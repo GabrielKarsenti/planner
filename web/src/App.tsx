@@ -1,0 +1,105 @@
+import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, pointerWithin, rectIntersection, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type Modifier } from '@dnd-kit/core'
+import { useEffect, useRef, useState, type ContextType } from 'react'
+import { Toaster } from 'sonner'
+import { fromMin, plus } from './lib/dates'
+import type { Column } from './lib/board'
+import { chatPlace } from './lib/chats'
+import { shortName, type Chat, type Item } from './lib/types'
+import { PlannerProvider, usePlanner } from './store'
+import { SlotContext } from './ui/Board'
+import { EditSheet } from './ui/Edit'
+import { Composer } from './ui/Composer'
+import { BoardsPage, WeekPage } from './ui/Pages'
+import { AimContext } from './ui/Timeline'
+import { Top } from './ui/Top'
+
+/** Hours scrolled out of sight still reach behind the day names and the top bar, so they only count inside the grid. */
+const over: CollisionDetection = a => {
+  if (!a.pointerCoordinates) return rectIntersection(a)
+  const r = document.querySelector('.timeline')?.getBoundingClientRect(), y = a.pointerCoordinates.y, inGrid = !!r && y >= r.top && y <= r.bottom
+  return pointerWithin(a).filter(h => inGrid === String(h.id).startsWith('time|') || String(h.id).startsWith('off|'))
+}
+
+interface Dragged { item?: Item; chat?: Chat; onCalendar?: boolean }
+export const App = () => <PlannerProvider><Shell /></PlannerProvider>
+
+function Shell() {
+  const p = usePlanner(), pointer = useRef(0)
+  const [held, setHeld] = useState<{ title: string; area: string; minutes: number | null } | null>(null)
+  const [aim, setAim] = useState<{ day: string; minute: number } | null>(null), target = aim && held ? { ...aim, length: held.minutes ?? 30, area: held.area } : null
+  const [slot, setSlot] = useState<ContextType<typeof SlotContext>>(null)
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor))
+
+  useEffect(() => {
+    const track = (e: PointerEvent) => { pointer.current = e.clientY }
+    const key = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest('input,textarea,select,[role=dialog]') || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === '/') { e.preventDefault(); p.go('write') }
+      if (e.key === 'a') { const add = document.querySelector<HTMLElement>('.page .add'); if (add) { e.preventDefault(); add.click() } }
+      if (e.shiftKey && e.key === ' ') { e.preventDefault(); p.setDay(p.today) }
+      if (e.shiftKey && document.querySelector('.timeline') && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); p.setDay(plus(p.day, e.key === 'ArrowLeft' ? -7 : 7)) }
+    }
+    addEventListener('pointermove', track); addEventListener('keydown', key)
+    return () => { removeEventListener('pointermove', track); removeEventListener('keydown', key) }
+  })
+
+  // Which quarter hour is the pointer over? Read from the page itself, so scrolling while dragging stays right.
+  const spot = (e: DragMoveEvent | DragEndEvent) => {
+    const [kind, day] = String(e.over?.id ?? '').split('|')
+    if (kind !== 'time') return null
+    const node = document.querySelector<HTMLElement>(`[data-hours="${day}"]`)
+    if (!node) return null
+    const { from, to } = e.over!.data.current as { from: number; to: number }, r = node.getBoundingClientRect(), start = e.activatorEvent, box = e.active.rect.current
+    const grab = 'clientY' in start && e.active.data.current?.block && box.initial ? (start as PointerEvent).clientY - box.initial.top : 0
+    const y = 'clientY' in start ? pointer.current - grab : (box.translated?.top ?? 0)
+    return { day, minute: Math.min(to - 15, Math.max(from, Math.round((from + ((y - r.top) / r.height) * (to - from)) / 15) * 15)) }
+  }
+  // Which cards would a held card land between?
+  const landing = (e: DragMoveEvent | DragEndEvent, id: string) => {
+    const [kind, column] = String(e.over?.id ?? '').split('|')
+    if (kind !== 'col') return null
+    const cards = [...document.querySelectorAll<HTMLElement>(`[data-lane="${column}"] [data-card]`)].filter(n => n.dataset.card !== id), y = 'clientY' in e.activatorEvent ? pointer.current : (e.active.rect.current.translated?.top ?? 0)
+    const index = column === 'Done' ? 0 : cards.filter(n => { const r = n.getBoundingClientRect(); return y > r.top + r.height / 2 }).length
+    return { column, index, before: cards[index]?.dataset.card, after: cards[index - 1]?.dataset.card }
+  }
+  const underPointer: Modifier = ({ activatorEvent, draggingNodeRect, transform }) => (activatorEvent && 'clientX' in activatorEvent && draggingNodeRect
+    ? { ...transform, x: transform.x + (activatorEvent as PointerEvent).clientX - draggingNodeRect.left + 10, y: transform.y + (activatorEvent as PointerEvent).clientY - draggingNodeRect.top + 10 } : transform)
+  return (
+    <DndContext sensors={sensors} collisionDetection={over}
+      onDragStart={e => { const { item, chat } = (e.active.data.current ?? {}) as Dragged; setHeld(item ? { title: shortName(item), area: item.area, minutes: item.minutes } : chat ? { title: chat.title, area: chatPlace(chat, p.state).area, minutes: null } : null) }} onDragCancel={() => { setHeld(null); setAim(null); setSlot(null) }}
+      onDragMove={e => { const s = spot(e); setAim(old => (old?.day === s?.day && old?.minute === s?.minute ? old : s))
+        const { item, chat } = (e.active.data.current ?? {}) as Dragged, id = item?.id ?? chat?.id, l = id ? landing(e, id) : null
+        setSlot(old => (old?.column === l?.column && old?.index === l?.index ? old : l ? { column: l.column, index: l.index, id: id!, height: e.active.rect.current.initial?.height ?? 60 } : null)) }}
+      onDragEnd={e => {
+        const data = (e.active.data.current ?? {}) as Dragged, s = spot(e), id = data.item?.id ?? data.chat?.id, l = id ? landing(e, id) : null
+        setHeld(null); setAim(null); setSlot(null)
+        if (!e.over) return
+        if (data.chat) {
+          const [kind, day] = String(e.over.id).split('|')
+          if (l) p.adopt(data.chat, { status: l.column as Column }, l.before, l.after)
+          else if (s) p.adopt(data.chat, { day: s.day, time: fromMin(s.minute) })
+          else if (kind === 'day') p.adopt(data.chat, { day })
+          return
+        }
+        if (!data.item) return
+        if (l) return p.place(data.item, l.column as Column, l.before, l.after)
+        const [kind, day] = String(e.over.id).split('|')
+        if (s) p.move(data.item, s.day, fromMin(s.minute))
+        else if (kind === 'day') p.move(data.item, day, '') // the top of a day: any time that day
+        else if (kind === 'off' && data.onCalendar) p.move(data.item, day, '') // back onto the list
+      }}>
+      <SlotContext value={slot}><AimContext value={target}>
+        <div className={held ? 'app dragging' : 'app'}>
+          <Top />
+          <main>
+            {p.lost && <p className="lost" role="alert">{p.lost}</p>}
+            {p.view === 'week' ? <WeekPage /> : p.view === 'write' ? <Composer /> : <BoardsPage key={p.view} />}
+          </main>
+        </div>
+        <EditSheet />
+        <DragOverlay dropAnimation={null} modifiers={[underPointer]}>{held && <div className="held" data-area={held.area}><i className="ring" />{held.title}</div>}</DragOverlay>
+      </AimContext></SlotContext>
+      <Toaster position="bottom-center" visibleToasts={1} duration={6000} toastOptions={{ className: 'toast' }} />
+    </DndContext>
+  )
+}

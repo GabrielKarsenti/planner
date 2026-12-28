@@ -1,0 +1,78 @@
+import * as Dialog from '@radix-ui/react-dialog'
+import { MessageCircle, NotebookText, Trash2, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { isDate } from '../lib/dates'
+import { AREAS, type Area, type Item, type Repeat } from '../lib/types'
+import { usePlanner } from '../store'
+import { Channel } from './Row'
+import { TookField } from './Took'
+import { DayButton, DoneButton, DueButton, LengthSelect, TimeField } from './When'
+
+const BLANK = { title: '', area: 'Personal' as Area, project: '', day: '', time: '', minutes: null as number | null, due: '', repeat: '' as Repeat, notes: '', status: 'To do', next: '', chat: '', took: null as number | null, done: '' }
+type Form = typeof BLANK
+
+export function EditSheet() {
+  const p = usePlanner(), e = p.editing, item = e && 'item' in e ? e.item : null
+  return (
+    <Dialog.Root open={!!e} onOpenChange={o => !o && p.edit(null)}>
+      <Dialog.Portal><Dialog.Overlay className="veil" /><Dialog.Content className="sheet" aria-describedby={undefined} tabIndex={-1} onOpenAutoFocus={ev => { if (!(ev.currentTarget as HTMLElement).contains(document.activeElement)) { ev.preventDefault(); (ev.currentTarget as HTMLElement).focus() } }}>{e && <Sheet key={item?.id ?? 'new'} item={item} first={{ ...BLANK, ...('fresh' in e ? e.fresh : e.item) } as Form} />}</Dialog.Content></Dialog.Portal>
+    </Dialog.Root>
+  )
+}
+
+function Sheet({ item, first }: { item: Item | null; first: Form }) {
+  const p = usePlanner(), [start] = useState(first), [f, setF] = useState(first), [mine, setMine] = useState(false), open = item?.kind === 'open'
+  const set = (c: Partial<Form>) => setF(x => ({ ...x, ...c })), keys = (open ? ['status', 'next', 'day', 'time', 'minutes', 'due', 'chat', 'took', 'done'] : ['title', 'status', 'area', 'project', 'day', 'time', 'minutes', 'due', 'repeat', 'notes', 'chat', 'took', 'done']) as (keyof Form)[]
+  const changes = Object.fromEntries(keys.filter(k => f[k] !== start[k] || (k === 'took' && mine && item?.tookGuess)).map(k => [k, f[k]])), dirty = Object.keys(changes).length > 0
+  const save = async () => {
+    if (!f.title.trim()) return
+    if (item && !dirty) return p.edit(null)
+    const ok = await p.change([item ? { op: 'update', id: item.id, changes, ...('notes' in changes ? { notesWere: start.notes } : {}) } : { op: 'create', fields: Object.fromEntries(keys.map(k => [k, f[k]])) }], item ? `Saved “${f.title}”` : `Added “${f.title}”`)
+    if (ok) p.edit(null)
+  }
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Enter' && e.metaKey) { e.preventDefault(); save() } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) })
+  const places = f.area === 'Classes' ? p.state.names.courses : f.area === 'Projects' ? p.state.names.projects : []
+  return (
+    <form data-area={f.area} onSubmit={e => { e.preventDefault(); save() }}>
+      <header><Dialog.Title className="sr">{item ? (open ? 'Open Work' : 'Edit task') : 'New task'}</Dialog.Title>{open ? <Channel item={{ area: f.area, project: f.project }} /> : <label className="area-pick" data-area={f.area}><i>#</i><select aria-label="Area" value={f.area} onChange={e => set({ area: e.target.value as Area, project: '' })}>{AREAS.map(a => <option key={a}>{a}</option>)}</select></label>}
+        {!open && places.length > 0 && <label className="area-pick"><select aria-label={f.area === 'Classes' ? 'Class' : 'Project'} value={f.project} onChange={e => set({ project: e.target.value })}><option value="">{f.area === 'Classes' ? 'No class' : 'No project'}</option>{[...new Set([...places, f.project].filter(Boolean))].map(n => <option key={n}>{n}</option>)}</select></label>}
+        <Dialog.Close className="sq" aria-label="Close"><X size={18} /></Dialog.Close></header>
+      <div className="sheet-body">
+        {open ? <h2 className="big-title">{f.title}</h2> : <textarea className="big-title" aria-label="Name" placeholder="What needs doing?" rows={1} autoFocus={!item} value={f.title} onChange={e => set({ title: e.target.value.replace(/\n/g, ' ') })} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />}
+        <fieldset className="choice"><legend>Status</legend><div>{[open ? 'Needs me' : 'To do', 'In progress', 'Later', 'Done'].map(s => <label key={s}><input type="radio" name="status" checked={f.status === s} onChange={() => set({ status: s })} /><span>{s}</span></label>)}</div></fieldset>
+        {open && <label className="line"><span>Next step</span><textarea rows={3} value={f.next} onChange={e => set({ next: e.target.value })} /></label>}
+        <div className="facts">
+        <div className="line"><span>Day</span><DayButton value={f.day} onChange={day => set({ day, ...(isDate(day) ? {} : { time: '' }) })} /></div>
+        <label className="line"><span>Time</span><TimeField value={f.time} onChange={time => set({ time, ...(time && !isDate(f.day) ? { day: p.today } : {}) })} /></label>
+        {(f.status !== 'Done' || !!f.minutes) && <label className="line"><span>{item?.guessed && f.minutes === start.minutes ? 'Length (estimated)' : 'Length'}</span><LengthSelect value={f.minutes} onChange={minutes => set({ minutes })} /></label>}
+        {f.status === 'Done' && <><label className="line"><span>{item?.tookGuess && !mine ? 'Time taken (estimated)' : 'Time taken'}</span><TookField value={f.took} onChange={took => { set({ took }); setMine(true) }} /></label>
+        <div className="line"><span>Finished</span><DoneButton value={f.done} onChange={done => set({ done })} /></div></>}
+        <div className="line"><span>Deadline</span><DueButton value={f.due} onChange={due => set({ due })} /></div>
+        {!open && <label className="line"><span>Repeats</span><select value={f.repeat} onChange={e => set({ repeat: e.target.value as Repeat, ...(e.target.value && !isDate(f.day) ? { day: p.today } : {}) })}><option value="">Never</option><option value="Daily">Every day</option><option value="Weekdays">Every weekday</option><option value="Weekly">Every week</option><option value="Monthly">Every month</option></select></label>}
+        </div>
+        <ChatPick value={f.chat} near={item?.tab || (f.area === 'Classes' ? 'School' : f.project)} onChange={chat => set({ chat })} />
+        {(!open || f.notes) && <label className="line tall"><span>Notes</span>{open ? <BodyText text={f.notes} /> : <textarea rows={6} value={f.notes} onChange={e => set({ notes: e.target.value })} />}</label>}
+        {item && <p className="links"><a href={`obsidian://open?path=${encodeURIComponent(item.path)}`}><NotebookText size={15} />Open in Obsidian</a>{f.chat && <a href={f.chat}><MessageCircle size={15} />Open the chat</a>}</p>}
+      </div>
+      <footer>{item && !open ? <button type="button" className="btn plain danger" onClick={() => { p.change([{ op: 'delete', id: item.id }], `Deleted “${item.title}”`); p.edit(null) }}><Trash2 size={15} />Delete</button> : <i />}<button className="btn" disabled={!f.title.trim() || (!!item && !dirty)}>{item ? 'Save changes' : 'Add task'}</button></footer>
+    </form>
+  )
+}
+
+/** Ties a card to one of the chats in Claude's sidebar. The card's own section comes first. */
+function ChatPick({ value, near, onChange }: { value: string; near: string; onChange: (link: string) => void }) {
+  const { chats } = usePlanner().state, sections = [...new Set(chats.map(c => c.tab))].sort((a, b) => Number(b === near) - Number(a === near))
+  return <label className="line"><span>Claude chat</span><select value={value} onChange={e => onChange(e.target.value)}><option value="">None</option>{value && !chats.some(c => c.link === value) && <option value={value}>Linked chat</option>}
+    {sections.map(s => <optgroup key={s} label={s}>{chats.filter(c => c.tab === s).map(c => <option key={c.id} value={c.link}>{c.title}</option>)}</optgroup>)}</select></label>
+}
+
+/** An Open Work note's text, with its bold words, links and bullets shown the way Obsidian shows them. */
+function BodyText({ text }: { text: string }) {
+  const words = (line: string) => line.split(/(\*\*[^*]+\*\*|`[^`]+`|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\))/).map((w, i) =>
+    w.startsWith('**') ? <b key={i}>{w.slice(2, -2)}</b> : w.startsWith('`') ? <code key={i}>{w.slice(1, -1)}</code> : w.startsWith('[[') ? <i key={i}>{w.slice(2, -2).split('|').pop()}</i>
+      : /^\[.+\]\((https?|claude|codex|obsidian):/.test(w) ? <a key={i} href={w.slice(w.lastIndexOf('](') + 2, -1)}>{w.slice(1, w.lastIndexOf(']('))}</a> : w)
+  return <div className="body-text">{text.trim().split('\n').filter(l => l.trim()).map((l, i) => {
+    const bullet = l.match(/^(\s*)([-*]|\d+\.)\s+(.*)/), head = l.match(/^#+\s+(.*)/)
+    return bullet ? <p key={i} className="bullet" style={{ marginLeft: bullet[1].length * 6 }}><span>{/\d/.test(bullet[2]) ? bullet[2] : '•'}</span><span>{words(bullet[3])}</span></p> : <p key={i}>{head ? <b>{head[1]}</b> : words(l)}</p>
+  })}</div>
+}

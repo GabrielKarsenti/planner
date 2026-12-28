@@ -1,0 +1,495 @@
+"""Planner: your plans from Obsidian plus the Mac's calendar, at http://127.0.0.1:8015. Only this Mac can open it.
+
+Plans are saved as notes in "Open Work/Planner Items". Open Work items stay in "Open Work/Open Items".
+Usage: python3 server.py [--vault FOLDER] [--port 8015] [--data FOLDER] [--helper PATH]
+"""
+import argparse, calendar, json, mimetypes, os, re, secrets, subprocess, threading, time, urllib.parse
+from collections import OrderedDict
+from datetime import date, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from queue import Empty, Queue
+from school import School
+from sections import CONFIG, Sections
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+AREAS = ["Classes", "Internships", "Tutoring", "Projects", "Personal"]
+STATUS = {"plan": ["To do", "In progress", "Later", "Done"], "open": ["Needs me", "In progress", "Later", "Done"]}
+REPEATS = ["", "Daily", "Weekdays", "Weekly", "Monthly"]
+SIZES = {"Small": 30, "Medium": 90, "Big": 180}
+FOLDERS = {"plan": "Open Work/Planner Items", "open": "Open Work/Open Items"}
+TYPES = {"plan": "plan-item", "open": "open-item"}
+PLAN_KEYS = ["title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "done", "took", "took_by", "source", "chat"]
+LOCK = threading.RLock()
+
+
+class Bad(ValueError):
+    """A request the planner won't save. The message is shown to the person."""
+
+
+# ---------- notes ----------
+def split(text):
+    m = re.match(r"---\n(.*?\n)?---[ \t]*(?:\n|$)", text, re.S)
+    return (m[1] or "", text[m.end():]) if m else (None, text)
+
+def unquote(v):
+    v = v.strip()
+    if len(v) > 1 and v[0] == v[-1] == '"':
+        try: return json.loads(v)
+        except ValueError: return v[1:-1]
+    if len(v) > 1 and v[0] == v[-1] == "'": return v[1:-1].replace("''", "'")
+    return v
+
+def fields(head):
+    out = {}
+    for line in head.splitlines():
+        m = re.match(r"([\w-]+):(.*)$", line)
+        if m: out[m[1]] = unquote(m[2])
+    return out
+
+def scalar(key, value):
+    if value in (None, ""): return ""
+    s = str(value)
+    if key in ("title", "next", "time", "project", "chat"): return " " + json.dumps(s, ensure_ascii=False)
+    return " " + s
+
+def with_fields(text, changes):
+    """Changes only the named property lines. Everything else in the note stays exactly as it was."""
+    head, body = split(text)
+    if head is None: raise Bad("This note has no properties at the top, so it can't be changed here.")
+    lines = head.splitlines(keepends=True)
+    for key, value in changes.items():
+        new = f"{key}:{scalar(key, value)}\n"
+        at = next((i for i, l in enumerate(lines) if l.startswith(key + ":")), None)
+        if at is None: lines.append(new); continue
+        if at + 1 < len(lines) and re.match(r"\s+\S|-\s", lines[at + 1]): raise Bad(f"“{key}” holds a list in this note. Change it in Obsidian.")
+        lines[at] = new
+    return "---\n" + "".join(lines) + "---\n" + body
+
+def write(path, data, like=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name[:80]}.{secrets.token_hex(3)}.tmp")
+    tmp.write_bytes(data)
+    if like: os.chmod(tmp, like.st_mode)
+    os.replace(tmp, path)
+
+def label(project):
+    m = re.fullmatch(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]", project or "")
+    return (m[2] or m[1]) if m else (project or "")
+
+DEFAULTS = {"Classes": 90, "Internships": 45, "Tutoring": 30, "Projects": 60, "Personal": 30}
+words = lambda title: {w for w in re.findall(r"[a-z]{3,}", title.lower()) if w not in {"the", "and", "for", "with", "from", "that", "this", "into", "due"}}
+
+def estimate(item, done):
+    """How long a task without a length should take: the middle time of the finished cards most like it. Times he typed count before estimates."""
+    mine, like = words(item["title"]), []
+    for d in done:
+        same, shared = d["area"] == item["area"] and d["project"] == item["project"], len(mine & words(d["title"]))
+        if shared > 1 or (shared and same): like.append((shared + 2 * same, not d["tookGuess"], d["done"], d["took"]))
+    if not like: return DEFAULTS[item["area"]]
+    top = max(x[0] for x in like); like = sorted((x for x in like if x[0] >= top - 1), key=lambda x: x[1:3], reverse=True)
+    if like[0][1]: like = [x for x in like if x[1]]
+    times = sorted(x[3] for x in like[:7]); m = times[len(times) // 2]
+    return min(1440, max(5, round(m / 5) * 5 if m < 60 else round(m / 15) * 15))
+
+
+class Vault:
+    def __init__(self, root):
+        self.root, self.undo, self.trashed = Path(root), OrderedDict(), {}
+
+    def folder(self, kind): return self.root / FOLDERS[kind]
+
+    def find(self, item_id):
+        kind, _, name = str(item_id).partition("/")
+        if kind not in FOLDERS or not name.endswith(".md") or "/" in name or name.startswith("."): raise Bad("That item isn't in the planner.")
+        path = self.folder(kind) / name
+        if path not in set(self.folder(kind).glob("*.md")): raise Bad("That note was moved or deleted in Obsidian.")
+        return kind, path
+
+    def courses(self):
+        d = self.root / "School"
+        return sorted(p.name for depth in ("*", "*/*") for p in d.glob(depth) if p.is_dir() and re.fullmatch(r"[A-Z]{2,8} \d+[A-Z]*", p.name))  # classes sit in a folder for each term
+
+    def projects(self):
+        found = []
+        for group in ("Software Projects", "Engineering Projects", "New Projects"):
+            d = self.root / group
+            if d.is_dir(): found += [p.name for p in d.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name not in {"Side Projects", "Chats", "Cooling Laptop"}]  # the last one's tab is called Laptop Cooling Sleeve
+        return sorted(found + ["Website and Resume"])  # its folder is Professional/Website
+
+    def area(self, name):
+        if name in self.courses() or name == "School": return "Classes"
+        return {"Internships": "Internships", "Tutoring": "Tutoring"}.get(name, "Projects")
+
+    def read(self, kind, path):
+        text, st = path.read_bytes().decode("utf-8", "replace"), path.stat()
+        head, body = split(text)
+        f = fields(head or "")
+        if f.get("type") != TYPES[kind]: return None
+        project, size = label(f.get("project")), f.get("size", "")
+        day = f.get("day", "")
+        if day == "Today": day = date.today().isoformat()  # written by the first version of the planner
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d|This week", day): day = ""
+        minutes = int(f["minutes"]) if re.fullmatch(r"\d{1,4}", f.get("minutes", "")) else SIZES.get(size)
+        time_ = f.get("time", "")
+        status = f.get("status", "")
+        return {
+            "id": f"{kind}/{path.name}", "kind": kind, "title": f.get("title") or path.stem, "status": status if status in STATUS[kind] else STATUS[kind][0],
+            "area": (f.get("area") if f.get("area") in AREAS else "Personal") if kind == "plan" else self.area(project),
+            "project": project, "day": day, "time": time_ if re.fullmatch(r"\d\d:\d\d", time_) else "", "minutes": minutes, "size": size,
+            "due": f.get("due", "") if re.fullmatch(r"\d{4}-\d\d-\d\d", f.get("due", "")) else "", "repeat": f.get("repeat", "") if f.get("repeat", "") in REPEATS else "",
+            "next": f.get("next", ""), "chat": f.get("chat", "") if re.match(r"(claude|codex|https):", f.get("chat", "")) else "",
+            "notes": body.strip(), "path": str(path), "source": f.get("source", "") if kind == "plan" else "",
+            "done": (f.get("done", "") if kind == "plan" or re.fullmatch(r"\d{4}-\d\d-\d\d", f.get("done", "")) else date.fromtimestamp(st.st_mtime).isoformat()) if kind == "plan" or status == "Done" else "",
+            "took": int(f["took"]) if re.fullmatch(r"[1-9]\d{0,3}", f.get("took", "")) else None, "tookGuess": f.get("took_by") == "estimate", "guessed": False, "saved": int(st.st_mtime * 1000),
+        }
+
+    def items(self):
+        out = []
+        for kind in FOLDERS:
+            d = self.folder(kind)
+            for path in sorted(d.glob("*.md")) if d.is_dir() else []:
+                if path.name.startswith("."): continue
+                try: item = self.read(kind, path)
+                except OSError: continue
+                if item: out.append(item)
+        done = [i for i in out if i["status"] == "Done" and i["took"]]
+        for i in out:
+            if not i["minutes"] and i["status"] != "Done": i["minutes"], i["guessed"] = estimate(i, done), True  # shown, never written into the note
+        return out
+
+    # ----- checks -----
+    def clean(self, kind, c):
+        allowed = {"plan": {"title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "notes", "chat", "done", "took", "took_by"},
+                   "open": {"status", "next", "day", "time", "size", "minutes", "due", "chat", "done", "took", "took_by"}}[kind]
+        out = {}
+        for k, v in c.items():
+            if k not in allowed: raise Bad(f"“{k}” can't be changed here.")
+            v = "" if v is None else v
+            if k == "minutes":
+                if v != "" and not (isinstance(v, int) and 5 <= v <= 1440): raise Bad("Length has to be between 5 minutes and 24 hours.")
+            elif k == "took":
+                if v != "" and not (type(v) is int and 1 <= v <= 6000): raise Bad("Time taken has to be between 1 minute and 100 hours.")
+            elif not isinstance(v, str): raise Bad(f"“{k}” has the wrong kind of value.")
+            elif k == "took_by" and v not in ("", "estimate"): raise Bad("Time taken is either yours or an estimate.")
+            elif k in ("day", "due", "done") and v and not (k == "day" and v == "This week"):
+                try: ok = date.fromisoformat(v).isoformat() == v
+                except ValueError: ok = False
+                if not ok: raise Bad("That isn't a real date.")
+                if k == "done" and v > date.today().isoformat(): raise Bad("The finish date can't be in the future.")
+            elif k == "time" and v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v): raise Bad("That isn't a real time.")
+            elif k == "status" and v not in STATUS[kind]: raise Bad("That status isn't one the planner uses.")
+            elif k == "area" and v not in AREAS: raise Bad("That area isn't one the planner uses.")
+            elif k == "repeat" and v not in REPEATS: raise Bad("That repeat isn't one the planner uses.")
+            elif k == "size" and v not in SIZES: raise Bad("Size is Small, Medium or Big.")
+            elif k == "chat" and v and not re.fullmatch(r"claude://claude\.ai/epitaxy/local_[\w-]{8,60}", v): raise Bad("That isn't a link to a Claude chat.")
+            elif k in ("title", "next", "project"):
+                v = " ".join(v.split())[:300]
+                if k == "title" and not v: raise Bad("Give it a name first.")
+            elif k == "notes" and len(v) > 50000: raise Bad("Those notes are too long to save here.")
+            out[k] = v
+        return out
+
+    def link(self, name):
+        """Links a class or project page so the note shows up in Obsidian's graph."""
+        if not name: return ""
+        if name in self.courses(): return f"[[{name}]]"
+        if name in self.projects(): return f"[[{name} Workspace|{name}]]" if any(any(self.root.glob(at)) for at in (f"*/{name}/{name} Workspace.md", f"Professional/*/{name} Workspace.md")) else name
+        return re.sub(r"[\[\]|]", "", name)
+
+    def free_name(self, title, current=None):
+        base = re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|#^\[\]]', " ", title)).strip(" .")[:90].strip() or "Plan"
+        taken = {p.name.casefold() for p in self.folder("plan").glob("*.md") if p != current}
+        n, name = 1, base + ".md"
+        while name.casefold() in taken: n += 1; name = f"{base} {n}.md"
+        return self.folder("plan") / name
+
+    # ----- changes, each one returns (path before, bytes before, path after, bytes after) -----
+    def create(self, op, source=""):
+        c = self.clean("plan", op.get("fields", {}))
+        if not c.get("title"): raise Bad("Give it a name first.")
+        path = self.free_name(c["title"])
+        lines = [f"type: {TYPES['plan']}\n"]
+        for k in PLAN_KEYS:
+            v = c.get(k, {"status": "To do", "area": "Personal"}.get(k, ""))
+            if k == "title" and v == path.stem: continue
+            if k == "done":
+                if c.get("status") == "Done": lines.append(f"done: {c.get('done') or date.today().isoformat()}\n")
+                continue
+            if k in ("chat", "took", "took_by") and not v: continue
+            if k == "source":
+                if source: lines.append(f"source: {source}\n")
+                continue
+            lines.append(f"{k}:{scalar(k, self.link(v) if k == 'project' else v)}\n")
+        notes = c.get("notes", "").strip()
+        data = ("---\n" + "".join(lines) + "---\n" + (f"\n{notes}\n" if notes else "")).encode()
+        write(path, data)
+        return None, None, path, data
+
+    def update(self, op, source=None):
+        kind, path = self.find(op.get("id"))
+        before, st = path.read_bytes(), path.stat()
+        text, c = before.decode("utf-8"), self.clean(kind, op.get("changes", {}))
+        target = path
+        if "notes" in c:
+            notes = c.pop("notes").strip(); head, body = split(text)
+            if "notesWere" in op and op["notesWere"].strip() != body.strip(): raise Bad("These notes were changed in Obsidian while you had them open. Close this and open it again.")
+            if head is not None: text = "---\n" + head + "---\n" + (f"\n{notes}\n" if notes else "")
+        if "title" in c:
+            title = c.pop("title")
+            target = self.free_name(title, path)
+            if target.stem != title or "title" in fields(split(text)[0] or ""): c["title"] = "" if target.stem == title else title
+        if "project" in c: c["project"] = self.link(c["project"])
+        if kind == "open" and c.get("day") == "": c["day"] = "Not planned"
+        has, picked = fields(split(text)[0] or ""), bool(c.get("done"))
+        if "status" in c: c["done"] = (c.get("done") or date.today().isoformat()) if c["status"] == "Done" else ""
+        if "took" in c: c.setdefault("took_by", "")  # a time typed into the planner is his own, not an estimate
+        if kind == "open" and "minutes" in c and "size" not in c and c["minutes"]: c["size"] = "Small" if c["minutes"] <= 45 else "Medium" if c["minutes"] <= 150 else "Big"  # Obsidian's Open Work page shows the size
+        elif kind == "open" and "size" in c and "minutes" not in c: c["minutes"] = ""
+        for k in ("took", "took_by", "minutes") + (("done",) if kind == "open" and "status" in c and not picked else ()):
+            if k in c and k not in has and (not c[k] or k == "done"): del c[k]  # no empty lines. An Open Work note's own file date is its finish date unless he picks another
+        if source is not None: c["source"] = source
+        data = with_fields(text, c).encode()
+        if data != before or target != path:
+            if target != path and target.exists(): os.rename(path, target)  # only the capitals changed, which is one file on a Mac
+            write(target, data, st)
+            if kind == "open" and not set(c) - {"day", "time", "size", "minutes", "took", "took_by", "done"}: os.utime(target, (st.st_atime, st.st_mtime + 1))  # planning a day isn't progress, so "Going stale" stays honest
+            if target != path and path.exists() and not os.path.samefile(target, path): path.unlink()
+        return path, before, target, data
+
+    def finish(self, op):
+        kind, path = self.find(op.get("id"))
+        item = self.read(kind, path)
+        if kind == "open" or not item["repeat"]: return self.update({"id": op["id"], "changes": {"status": "Done"}})
+        today = date.today()
+        start = date.fromisoformat(item["day"]) if re.match(r"\d", item["day"]) else today
+        new = step(start, item["repeat"], start.day)
+        while new <= today: new = step(new, item["repeat"], start.day)
+        c = {"day": new.isoformat()}
+        if item["due"]: c["due"] = (date.fromisoformat(item["due"]) + (new - start)).isoformat()
+        before, st = path.read_bytes(), path.stat()
+        data = with_fields(before.decode("utf-8"), {**c, "done": today.isoformat()}).encode()
+        write(path, data, st)
+        return path, before, path, data
+
+    def delete(self, op):
+        kind, path = self.find(op.get("id"))
+        if kind != "plan": raise Bad("Open Work notes can only be deleted in Obsidian.")
+        before = path.read_bytes()
+        trash = self.root / ".trash"  # Obsidian's own trash folder, so a deleted plan can be found again
+        trash.mkdir(exist_ok=True)
+        spot = trash / path.name
+        while spot.exists(): spot = trash / f"{path.stem} {secrets.token_hex(2)}.md"
+        os.replace(path, spot)
+        self.trashed[path] = spot
+        return path, before, None, None
+
+    def change(self, ops):
+        if not isinstance(ops, list) or not 0 < len(ops) <= 100: raise Bad("Nothing to save.")
+        done = []
+        with LOCK:
+            try:
+                for op in ops:
+                    act = {"create": self.create, "update": self.update, "finish": self.finish, "delete": self.delete}.get(op.get("op"))
+                    if not act: raise Bad("The planner doesn't know that change.")
+                    done.append(act(op))
+            except Exception:
+                self.reverse(done); raise
+            moved = {self.key(a): self.key(b) for a, _, b, _ in done if a and b and a != b}
+            if moved: self.renamed(moved)
+            token = secrets.token_hex(8)
+            self.undo[token] = done
+            while len(self.undo) > 60: self.undo.popitem(last=False)
+        return {"undo": token, "ids": [self.key(d[2]) if d[2] else None for d in done]}
+
+    def key(self, path): return f"{self.kind_of(path)}/{path.name}"
+
+    def renamed(self, moved): pass
+
+    def kind_of(self, path): return next(k for k in FOLDERS if path.parent == self.folder(k))
+
+    def reverse(self, done):
+        for old, before, new, after in reversed(done):
+            if new and new != old and new.exists(): new.unlink()
+            if old: write(old, before)
+            spot = self.trashed.pop(old, None) if new is None else None
+            if spot and spot.exists() and spot.read_bytes() == before: spot.unlink()  # the note is back, so its copy in the trash goes
+
+    def take_back(self, token):
+        with LOCK:
+            done = self.undo.get(token)
+            if done is None: raise Bad("It's too late to undo that here.")
+            for old, before, new, after in done:
+                later = [d for d in done if d[0] == new and d is not done[-1]]
+                if new and not later and (not new.exists() or new.read_bytes() != after): raise Bad("That note changed since, so it was left as it is.")
+                if old and not new and old.exists(): raise Bad("A note with that name is there again, so nothing was undone.")
+            self.reverse(done); del self.undo[token]
+
+
+def step(d, repeat, monthday):
+    if repeat == "Daily": return d + timedelta(1)
+    if repeat == "Weekdays":
+        d += timedelta(1)
+        while d.weekday() > 4: d += timedelta(1)
+        return d
+    if repeat == "Weekly": return d + timedelta(7)
+    y, m = (d.year + 1, 1) if d.month == 12 else (d.year, d.month + 1)
+    return date(y, m, min(monthday, calendar.monthrange(y, m)[1]))
+
+
+# ---------- the Mac's built-in model, kept loaded in a helper ----------
+class Model:
+    def __init__(self, helper): self.helper, self.child, self.answers, self.lock = Path(helper), None, None, threading.Lock()
+
+    def start(self):
+        if self.child and self.child.poll() is None: return
+        if not self.helper.exists(): raise OSError("helper missing")
+        self.child = subprocess.Popen([str(self.helper), "--model"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        self.answers = Queue()
+        threading.Thread(target=lambda out, q: [q.put(l) for l in out], args=(self.child.stdout, self.answers), daemon=True).start()
+
+    def ask(self, text, about, wait=75):
+        with self.lock:
+            try:
+                self.start()
+                key = secrets.token_hex(4)
+                self.child.stdin.write(json.dumps({"key": key, "text": text, "about": about}) + "\n"); self.child.stdin.flush()
+                end = time.time() + wait
+                while True:
+                    reply = json.loads(self.answers.get(timeout=max(0.1, end - time.time())))
+                    if reply.get("key") == key: break
+                return reply.get("items") or None
+            except (OSError, ValueError, Empty, AttributeError):
+                if self.child: self.child.kill(); self.child = None
+                return None
+
+
+# ---------- web ----------
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+
+    def out(self, code, body, kind="application/json; charset=utf-8", cache="no-store"):
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        for k, v in {"Content-Type": kind, "Content-Length": len(body), "Cache-Control": cache, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+                     "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'"}.items(): self.send_header(k, str(v))
+        self.end_headers(); self.wfile.write(body)
+
+    def local(self):  # stops other websites from reading or changing notes
+        hosts, origin = {f"127.0.0.1:{A.port}", f"localhost:{A.port}"}, self.headers.get("Origin")
+        return self.headers.get("Host") in hosts and (origin is None or origin in {"http://" + h for h in hosts})
+
+    def do_GET(self):
+        if not self.local(): return self.out(403, {})
+        path = urllib.parse.unquote(self.path.split("?")[0])
+        if path == "/api/ping": return self.out(200, {"planner": 2})
+        if path == "/api/state": return self.out(200, state())
+        root = HERE / "dist"
+        f = (root / path.lstrip("/")).resolve() if path != "/" else root / "index.html"
+        if root.resolve() not in f.resolve().parents or not f.is_file(): return self.out(404, {})
+        kind = {".js": "text/javascript", ".woff2": "font/woff2", ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8"}.get(f.suffix) or mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        self.out(200, f.read_bytes(), kind, "max-age=31536000, immutable" if "/assets/" in path else "no-store")
+
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length") or 0)
+        if not self.local() or self.headers.get("Content-Type") != "application/json" or size > 400000:
+            self.close_connection = True; return self.out(403, {})
+        try:
+            b = json.loads(self.rfile.read(size))
+            if self.path == "/api/change": r = V.change(b.get("ops"))
+            elif self.path == "/api/undo": V.take_back(b.get("token")); r = {}
+            elif self.path == "/api/sort": r = sort_text(str(b.get("text", ""))[:4000])
+            elif self.path == "/api/settings": r = save_settings(b)
+            elif self.path == "/api/order": r = save_order(b)
+            elif self.path == "/api/school": X.do(b); r = X.state()
+            else: return self.out(404, {})
+            self.out(200, r)
+        except Bad as e: self.out(400, {"error": str(e)})
+        except (ValueError, TypeError, AttributeError) as e: self.out(400, {"error": str(e) if self.path == "/api/school" and type(e) is ValueError else "The planner couldn't read that change."})
+        except OSError as e: self.out(500, {"error": f"The note couldn't be saved: {e.strerror}."})
+
+
+def load(name, default):
+    try: return json.loads((A.data / name).read_text())
+    except (OSError, ValueError): return default
+
+def save_settings(b):
+    s = load("settings.json", {})
+    if "dayStart" in b or "dayEnd" in b:
+        a, z = int(b.get("dayStart", 8)), int(b.get("dayEnd", 23))
+        if not 0 <= a < z <= 24: raise Bad("The day has to start before it ends.")
+        s["dayStart"], s["dayEnd"] = a, z
+    if isinstance(b.get("calendars"), dict):
+        s["calendars"] = {**s.get("calendars", {}), **{str(k): {"show": bool(v.get("show")), "busy": bool(v.get("busy"))} for k, v in b["calendars"].items()}}
+    write(A.data / "settings.json", json.dumps(s, indent=1).encode())
+    return s
+
+def save_order(b):
+    """Where cards sit in a board's columns. It isn't written in the notes, because it means nothing outside the planner."""
+    ids = b.get("ids")
+    if not isinstance(b.get("column"), str) or len(b["column"]) > 120 or not isinstance(ids, list) or len(ids) > 2000 or not all(isinstance(i, str) and len(i) < 300 for i in ids): raise Bad("The planner couldn't read that order.")
+    with LOCK: write(A.data / "order.json", json.dumps({**load("order.json", {}), b["column"]: ids}, indent=1).encode())
+    return {}
+
+def keep_order(moved):
+    """A renamed plan keeps its place on the boards."""
+    old = load("order.json", {})
+    new = {k: [moved.get(i, i) for i in ids] for k, ids in old.items()}
+    if new != old: write(A.data / "order.json", json.dumps(new, indent=1).encode())
+
+def students(cal):
+    return sorted({m[1] for e in cal.get("events", []) for m in [re.fullmatch(r"([A-Z][a-z]+) [Tt]utoring", e.get("title", ""))] if m})
+
+def names(cal):
+    return {"courses": V.courses(), "projects": sorted(set(V.projects()) | {t["project"] for t in T.tabs() if t["group"] != "rest"}), "students": students(cal)}
+
+def state():
+    cal = load("calendar.json", {"status": "missing", "calendars": [], "events": []})
+    items = V.items()
+    tabs = T.tabs({i["project"] for i in items if i["area"] != "Classes"}); own = {t["name"] for t in tabs}
+    return {"items": [{**i, "tab": T.of(i, own)} for i in items], "tabs": tabs, "chats": T.talks(), "order": load("order.json", {}), "school": X.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
+
+def sort_text(text):
+    text = text.strip()
+    if not text: raise Bad("Type a plan first.")
+    n = names(load("calendar.json", {}))
+    about = f"Classes: {', '.join(n['courses'])}. Tutoring students: {', '.join(n['students'])}. Projects: {', '.join(n['projects'])}."
+    found = M.ask(text, about)
+    if found: return {"by": "model", "items": found}
+    parts = [p.strip(" .-•*") for p in re.split(r"\n|;|,\s+(?:and\s+|then\s+)?|\.\s+(?=[A-Z])", text)]
+    return {"by": "rules", "items": [{"title": p, "words": p, "area": "", "minutes": 0} for p in parts if p]}
+
+
+def watch_calendar(helper):
+    """Only the Planner app may read the calendar, so it runs without a window and copies events here."""
+    helper = helper.resolve()
+    while helper.exists():
+        # The app's own window or an earlier copier already does this job. The model and school helpers don't.
+        running = subprocess.run(["/bin/ps", "-axo", "command="], capture_output=True, text=True).stdout.splitlines()
+        if not any(c.startswith(str(helper)) and "--model" not in c and "--school" not in c for c in running):
+            subprocess.run(["/usr/bin/open", "-gj", str(helper.parents[2]), "--args", "--calendar", str(os.getpid())], capture_output=True)
+        time.sleep(60)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--vault", type=Path, default=HOME / "Documents/Notes")
+    p.add_argument("--data", type=Path, default=HOME / "Library/Application Support/Planner")
+    p.add_argument("--helper", type=Path, default=HOME / "Applications/Planner.app/Contents/MacOS/Planner")
+    p.add_argument("--port", type=int, default=8015)
+    p.add_argument("--watch-calendar", action="store_true", help="keep the calendar copy fresh without the Planner window")
+    p.add_argument("--claude", type=Path, default=CONFIG, help="the Claude app's settings file, for the project tabs")
+    p.add_argument("--canvas", default="https://canvas.instructure.com")
+    p.add_argument("--gradescope", default="https://www.gradescope.com")
+    A = p.parse_args()
+    if not (A.vault / "Open Work").is_dir(): raise SystemExit(f"Can't find the vault at {A.vault}")
+    V, M, T = Vault(A.vault), Model(A.helper), Sections(A.vault, A.data / "tabs.json", A.claude)
+    X = School(V, A.helper, A.data, LOCK, {"canvas": A.canvas.rstrip("/"), "gradescope": A.gradescope.rstrip("/")})
+    V.renamed = keep_order
+    ThreadingHTTPServer.allow_reuse_address = True
+    server = ThreadingHTTPServer(("127.0.0.1", A.port), Handler)
+    if A.watch_calendar: threading.Thread(target=watch_calendar, args=(A.helper,), daemon=True).start()
+    threading.Thread(target=X.keep_fresh, daemon=True).start()
+    server.serve_forever()

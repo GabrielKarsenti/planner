@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.planner</string>
+<key>CFBundleName</key><string>Planner</string>
+<key>CFBundleExecutable</key><string>Planner</string>
+<key>CFBundleIconFile</key><string>Planner</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>2.0</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+<key>PlannerFolder</key><string>~/Documents/Projects/Low Power Planner</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>Planner reads your events to show how busy each day is. It never changes your calendar.</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict></plist>

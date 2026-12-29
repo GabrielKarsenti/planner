@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { MessageCircle, NotebookText, Trash2, X } from 'lucide-react'
+import { FileText, MessageCircle, NotebookText, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { isDate } from '../lib/dates'
 import { AREAS, EVERY, topic, type Area, type Item, type Repeat } from '../lib/types'
@@ -60,12 +60,15 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
         </div>
         <ChatPick value={f.chat} near={item?.tab || (f.area === 'Classes' ? 'School' : f.project)} onChange={chat => set({ chat })} />
         {(!open || f.notes) && <label className="line tall"><span>Notes</span>{open ? <BodyText text={f.notes} /> : <textarea rows={6} value={f.notes} onChange={e => set({ notes: e.target.value })} />}</label>}
-        {item && <p className="links"><a href={`obsidian://open?path=${encodeURIComponent(item.path)}`}><NotebookText size={15} />Open in Obsidian</a>{f.chat && <a href={f.chat}><MessageCircle size={15} />Open the chat</a>}</p>}
+        {item && <p className="links"><a href={`obsidian://open?path=${encodeURIComponent(item.path)}`}><NotebookText size={15} />Open in Obsidian</a>{f.chat && <a href={f.chat}><MessageCircle size={15} />Open the chat</a>}{files(item.notes).map(([name, link]) => <button type="button" key={link} title={name} onClick={() => p.openFile(item.id, link)}><FileText size={15} /><span>{name}</span></button>)}</p>}
       </div>
       <footer>{item && !open ? <button type="button" className="btn plain danger" onClick={() => { p.change([{ op: 'delete', id: item.id }], `Deleted “${item.title}”`); p.edit(null) }}><Trash2 size={15} />Delete</button> : <i />}<button className="btn" disabled={!f.title.trim() || (!!item && !dirty)}>{item ? 'Save changes' : 'Add task'}</button></footer>
     </form>
   )
 }
+
+/** The files on this Mac that a note links. The page can't open them itself, so the planner's server does. */
+const files = (text: string) => [...text.matchAll(/\[([^\]]+)\]\((file:\/\/\/[^)\s]+)\)/g)].map(m => [m[1], m[2]] as const)
 
 /** Ties a card to one of the chats in Claude's sidebar. The card's own section comes first. */
 function ChatPick({ value, near, onChange }: { value: string; near: string; onChange: (link: string) => void }) {

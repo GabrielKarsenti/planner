@@ -423,6 +423,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/event": r = G.edit(b)
             elif self.path == "/api/order": r = save_order(b)
             elif self.path == "/api/send": r = {"send": H.send, "stop": H.stop}[b.get("do")](b); G.wake.set()
+            elif self.path == "/api/open": r = open_file(b)
             elif self.path == "/api/school": X.do(b); r = X.state()
             else: return self.out(404, {})
             self.out(200, r)
@@ -430,6 +431,22 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, AttributeError, KeyError) as e: self.out(400, {"error": str(e) if self.path == "/api/school" and type(e) is ValueError else "The planner couldn't read that change."})
         except OSError as e: self.out(500, {"error": f"The note couldn't be saved: {e.strerror}."})
 
+
+DOCUMENTS = {".pdf", ".txt", ".md", ".rtf", ".csv", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".pages", ".numbers", ".key", ".png", ".jpg", ".jpeg", ".heic", ".gif", ".epub"}
+
+def linked_file(vault, b):
+    """The file a note links to. Only a document that this note really links, so nothing else on the Mac can be opened from here."""
+    _, path = vault.find(b.get("id"))
+    link, text = str(b.get("link", "")), path.read_bytes().decode("utf-8", "replace")
+    if not link.startswith("file:///") or f"]({link})" not in text: raise Bad("That note doesn't link this file.")
+    f = Path(urllib.parse.unquote(urllib.parse.urlsplit(link).path)).resolve()
+    if f.suffix.lower() not in DOCUMENTS: raise Bad("The planner only opens documents and pictures.")
+    if not f.exists(): raise Bad(f"{f.name} was moved or deleted.")
+    return f
+
+def open_file(b):
+    if subprocess.run(["/usr/bin/open", str(linked_file(V, b))], capture_output=True, timeout=20).returncode: raise Bad("The Mac couldn't open that file.")
+    return {}
 
 def load(name, default):
     try: return json.loads((A.data / name).read_text())

@@ -59,9 +59,9 @@ function BlockView({ b, day, top, height }: { b: Block; day: string; top: number
     )
   }
   if (item && b.kind === 'hint') return (
-    <div ref={setNodeRef} className="block maybe" data-area={b.area} data-size={size} data-held={isDragging || undefined} style={box} title={`${shortName(item)}\nSuggested for ${range(b.from, b.from + lengthOf(item))}${item.due ? `, due ${dayLabel(item.due, p.today)}` : ''}`} {...listeners}>
+    <div ref={setNodeRef} className="block maybe" data-area={b.area} data-size={size} data-held={isDragging || undefined} style={box} title={`${shortName(item)}\nNot on your calendar yet: ${range(b.from, b.from + lengthOf(item))}${item.due ? `, due ${dayLabel(item.due, p.today)}` : ''}`} {...listeners}>
       <button {...attributes} role="button" aria-roledescription="suggested time" onClick={() => p.edit({ item })}>{inside}</button>
-      <button className="keep" aria-label={`Keep ${shortName(item)} at ${clock(fromMin(b.from))}`} onClick={() => p.keep([{ item, day, from: b.from, again: !!b.again }])}>Keep</button>
+      <button className="keep" aria-label={`Accept ${shortName(item)} at ${clock(fromMin(b.from))}`} onClick={() => p.keep([{ item, day, from: b.from, again: !!b.again }])}>Accept</button>
     </div>
   )
   if (item && b.again) return <div className="block plan" data-again data-area={b.area} data-size={size} style={box} title={`${item.title}, again`}><button onClick={() => p.edit({ item })}>{inside}</button></div>

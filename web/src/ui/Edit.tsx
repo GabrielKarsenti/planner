@@ -1,15 +1,16 @@
 import * as Dialog from '@radix-ui/react-dialog'
-import { FileText, MessageCircle, NotebookText, Trash2, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { isDate } from '../lib/dates'
-import { AREAS, EVERY, topic, type Area, type Item, type Repeat } from '../lib/types'
+import { CalendarCheck, FileText, MessageCircle, NotebookText, Trash2, X } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { suggest } from '../lib/busy'
+import { clock, dayLabel, fromMin, isDate } from '../lib/dates'
+import { AREAS, EVERY, shortName, topic, type Area, type Item, type Repeat } from '../lib/types'
 import { usePlanner } from '../store'
 import { Channel } from './Row'
 import { SendOff } from './Send'
 import { TookField } from './Took'
 import { DayButton, DoneButton, DueButton, LengthSelect, TimeField } from './When'
 
-const BLANK = { title: '', area: 'Personal' as Area, project: '', day: '', time: '', minutes: null as number | null, due: '', repeat: '' as Repeat, notes: '', status: 'To do', next: '', chat: '', took: null as number | null, done: '' }
+const BLANK = { title: '', area: 'Personal' as Area, project: '', day: '', time: '', minutes: null as number | null, due: '', repeat: '' as Repeat, notes: '', status: 'To do', next: '', chat: '', took: null as number | null, done: '', accepted: '' as Item['accepted'] }
 type Form = typeof BLANK
 
 export function EditSheet() {
@@ -23,14 +24,29 @@ export function EditSheet() {
 
 function Sheet({ item, first }: { item: Item | null; first: Form }) {
   const p = usePlanner(), [start] = useState(first), [f, setF] = useState(first), [mine, setMine] = useState(false), open = item?.kind === 'open'
-  const set = (c: Partial<Form>) => setF(x => ({ ...x, ...c })), keys = (open ? ['status', 'next', 'day', 'time', 'minutes', 'due', 'chat', 'took', 'done'] : ['title', 'status', 'area', 'project', 'day', 'time', 'minutes', 'due', 'repeat', 'notes', 'chat', 'took', 'done']) as (keyof Form)[]
+  const set = (c: Partial<Form>) => setF(x => ({ ...x, ...c })), keys = (open ? ['status', 'next', 'day', 'time', 'minutes', 'due', 'chat', 'took', 'done', 'accepted'] : ['title', 'status', 'area', 'project', 'day', 'time', 'minutes', 'due', 'repeat', 'notes', 'chat', 'took', 'done', 'accepted']) as (keyof Form)[]
   const changes = Object.fromEntries(keys.filter(k => f[k] !== start[k] || (k === 'took' && mine && item?.tookGuess)).map(k => [k, f[k]])), dirty = Object.keys(changes).length > 0
   const save = async () => {
     if (!f.title.trim()) return
     if (item && !dirty) return p.edit(null)
     if (await keep()) p.edit(null)
   }
-  const keep = () => p.change([item ? { op: 'update', id: item.id, changes, ...('notes' in changes ? { notesWere: start.notes } : {}) } : { op: 'create', fields: Object.fromEntries(keys.map(k => [k, f[k]])) }], item ? `Saved “${f.title}”` : `Added “${f.title}”`)
+  const keep = (also: Partial<Form> = {}, said = item ? `Saved “${f.title}”` : `Added “${f.title}”`) => p.change([item ? { op: 'update', id: item.id, changes: { ...changes, ...also }, ...('notes' in changes ? { notesWere: start.notes } : {}) } : { op: 'create', fields: { ...Object.fromEntries(keys.map(k => [k, f[k]])), ...also } }], said)
+  const on = !!f.accepted && isDate(f.day) && !!f.time
+  /** When it would go on the calendar: the day and time picked here, or the free time the planner finds for it. */
+  const slot = useMemo(() => {
+    if (on || f.status === 'Done') return null
+    if (isDate(f.day) && f.time && (f.repeat || f.day >= p.today)) return { day: f.day, time: f.time }
+    const id = item?.id ?? 'new', me = { ...(item ?? { id, kind: 'plan' }), ...f, id, time: '', day: isDate(f.day) ? f.day : isDate(f.due) ? '' : p.today } as Item
+    const h = [...suggest([...p.items.filter(i => i.id !== id), me], p.events, p.state.settings, p.today, p.now).on.values()].flat().find(h => h.item === me && !h.again)
+    return h ? { day: h.day, time: fromMin(h.from) } : null
+  }, [on, f, item, p.items, p.events, p.state.settings, p.today, p.now])
+  const says = (s: { day: string; time: string }) => `${dayLabel(s.day, p.today)} at ${clock(s.time)}`
+  const accept = async () => {
+    if (!slot || !f.title.trim()) return
+    // a repeating plan keeps its own day, so its rounds don't drift
+    if (await keep({ ...(f.repeat && isDate(f.day) ? {} : { day: slot.day }), time: slot.time, accepted: 'yes' }, `“${item ? shortName({ ...item, ...f }) : f.title}” is on your calendar`)) p.edit(null)
+  }
   /** What's typed here is saved first, so it goes along. A new name gives the note a new id. */
   const send = async (to: 'claude' | 'swoop') => {
     const id = dirty ? (await keep())?.[0] : item!.id
@@ -58,11 +74,12 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
         <div className="line"><span>Deadline</span><DueButton value={f.due} onChange={due => set({ due })} /></div>
         {!open && <label className="line"><span>Repeats</span><select value={f.repeat} onChange={e => set({ repeat: e.target.value as Repeat, ...(e.target.value && !isDate(f.day) ? { day: p.today } : {}) })}><option value="">Never</option>{Object.entries(EVERY).map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select></label>}
         </div>
+        {f.status !== 'Done' && <p className="on-cal" data-on={on || undefined}><CalendarCheck size={15} />{on ? <><span>On your calendar</span><button type="button" onClick={() => set({ accepted: '' })}>Take it off</button></> : <span>{slot ? `Not on your calendar. ${f.time ? 'It would go on' : 'There’s room'} ${says(slot).replace(/^(Today|Tomorrow)/, x => x.toLowerCase())}.` : 'Not on your calendar. Pick a day and time to accept it.'}</span>}</p>}
         <ChatPick value={f.chat} near={item?.tab || (f.area === 'Classes' ? 'School' : f.project)} onChange={chat => set({ chat })} />
         {(!open || f.notes) && <label className="line tall"><span>Notes</span>{open ? <BodyText text={f.notes} /> : <textarea rows={6} value={f.notes} onChange={e => set({ notes: e.target.value })} />}</label>}
         {item && <p className="links"><a href={`obsidian://open?path=${encodeURIComponent(item.path)}`}><NotebookText size={15} />Open in Obsidian</a>{f.chat && <a href={f.chat}><MessageCircle size={15} />Open the chat</a>}{files(item.notes).map(([name, link]) => <button type="button" key={link} title={name} onClick={() => p.openFile(item.id, link)}><FileText size={15} /><span>{name}</span></button>)}</p>}
       </div>
-      <footer>{item && !open ? <button type="button" className="btn plain danger" onClick={() => { p.change([{ op: 'delete', id: item.id }], `Deleted “${item.title}”`); p.edit(null) }}><Trash2 size={15} />Delete</button> : <i />}<button className="btn" disabled={!f.title.trim() || (!!item && !dirty)}>{item ? 'Save changes' : 'Add task'}</button></footer>
+      <footer>{item && !open ? <button type="button" className="btn plain danger" onClick={() => { p.change([{ op: 'delete', id: item.id }], `Deleted “${item.title}”`); p.edit(null) }}><Trash2 size={15} />Delete</button> : <i />}<span className="yes"><button className={on || f.status === 'Done' ? 'btn' : 'btn plain'} disabled={!f.title.trim() || (!!item && !dirty)}>{item ? 'Save changes' : 'Add task'}</button>{!on && f.status !== 'Done' && <button type="button" className="btn" disabled={!slot || !f.title.trim()} title={slot ? `Put it on your calendar for ${says(slot)}` : undefined} onClick={accept}><CalendarCheck size={15} />Accept</button>}</span></footer>
     </form>
   )
 }

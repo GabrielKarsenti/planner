@@ -1,5 +1,5 @@
 import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, pointerWithin, rectIntersection, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type Modifier } from '@dnd-kit/core'
-import { useEffect, useRef, useState, type ContextType } from 'react'
+import { memo, useEffect, useRef, useState, type ContextType } from 'react'
 import { Toaster } from 'sonner'
 import { fromMin, plus } from './lib/dates'
 import type { Column } from './lib/board'
@@ -12,6 +12,20 @@ import { EventSheet } from './ui/Event'
 import { BoardsPage, WeekPage } from './ui/Pages'
 import { AimContext } from './ui/Timeline'
 import { Top } from './ui/Top'
+
+/** On its own, so dragging a task doesn't redraw every row at each step. */
+const Screen = memo(function Screen() {
+  const p = usePlanner()
+  return (
+    <>
+      <Top />
+      <main>
+        {p.lost && <p className="lost" role="alert">{p.lost}</p>}
+        {p.view === 'week' ? <WeekPage /> : <BoardsPage key={p.view} />}
+      </main>
+    </>
+  )
+})
 
 /** Hours scrolled out of sight still reach behind the day names and the top bar, so they only count inside the grid. */
 const over: CollisionDetection = a => {
@@ -89,11 +103,7 @@ function Shell() {
       }}>
       <SlotContext value={slot}><AimContext value={target}>
         <div className={held ? 'app dragging' : 'app'}>
-          <Top />
-          <main>
-            {p.lost && <p className="lost" role="alert">{p.lost}</p>}
-            {p.view === 'week' ? <WeekPage /> : <BoardsPage key={p.view} />}
-          </main>
+          <Screen />
         </div>
         <EditSheet /><EventSheet /><WritePlans />
         <DragOverlay dropAnimation={null} modifiers={[underPointer]}>{held && <div className="held" data-area={held.area}><i className="ring" />{held.title}</div>}</DragOverlay>

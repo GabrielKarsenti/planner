@@ -1,9 +1,8 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useDroppable } from '@dnd-kit/core'
-import { ChevronRight } from 'lucide-react'
 import { cardsIn } from '../lib/board'
-import { byDue, byTime } from '../lib/busy'
-import { gap, plus, sundayOf } from '../lib/dates'
+import { byDue, byTime, inOrder } from '../lib/busy'
+import { gap, isDate, plus, sundayOf } from '../lib/dates'
 import type { Area, Item, Tab } from '../lib/types'
 import { usePlanner } from '../store'
 import { AddTask } from './Bits'
@@ -37,18 +36,12 @@ function Divider({ width, set }: { width: number | null; set: (w: number | null)
     }} />
 }
 type Show = ('day' | 'next' | 'time')[]
-/** One heading and its tasks. With `fold`, the heading opens and closes it, and the browser remembers. */
-function Group({ name, items, late, plain, fold, shut, show = ['next', 'day', 'time'] }: { name: string; items: Item[]; late?: boolean; plain?: boolean; fold?: boolean; shut?: boolean; show?: Show }) {
+/** One heading and its tasks. */
+function Group({ name, items, late, plain, show = ['next', 'day', 'time'] }: { name: string; items: Item[]; late?: boolean; plain?: boolean; show?: Show }) {
   if (!items.length) return null
   const list = <div className="drop">{items.map(i => <Row key={i.id} item={i} show={show} />)}</div>
-  if (fold) return <Fold name={name} n={items.length} shut={shut} plain={plain}>{list}</Fold>
   return <div className="bunch" data-plain={plain || undefined}><h2 data-late={late || undefined}>{name}<small>{items.length}</small></h2>{list}</div>
 }
-function Fold({ name, n, shut = false, plain, children }: { name: string; n: number; shut?: boolean; plain?: boolean; children: ReactNode }) {
-  const key = `fold ${name}`, [open, setOpen] = useState(() => (localStorage[key] ?? (shut ? 'shut' : 'open')) === 'open')
-  return <div className="bunch" data-plain={plain || undefined}><h2><button className="fold" aria-expanded={open} onClick={() => { localStorage[key] = open ? 'shut' : 'open'; setOpen(!open) }}><ChevronRight size={14} />{name}<small>{n}</small></button></h2>{open && children}</div>
-}
-
 const newest = (a: Item, b: Item) => b.done.localeCompare(a.done)
 
 /** Class work, in the order it's due. */
@@ -68,22 +61,32 @@ export function Assignments({ items, project }: { items: Item[]; project: string
   )
 }
 
-const PARTS = [['school', 'School assignments'], ['software', 'Software projects'], ['engineering', 'Engineering projects'], ['professional', 'Professional'], ['tutoring', 'Tutoring'], ['new', 'New projects'], ['lifestyle', 'Lifestyle'], ['rest', 'Other']] as const
+/** What the planner moved forward this morning, with a way back. */
+function Moved() {
+  const p = usePlanner(), o = p.state.organized
+  if (!o?.moved.length || !o.undo || o.day !== p.today) return null
+  const n = o.moved.length
+  return <p className="moved" title={o.moved.map(m => m.title).join('\n')}><span>Moved {n} {n === 1 ? 'task' : 'tasks'} forward</span><button onClick={() => p.undoMoves(o.undo)}>Undo</button></p>
+}
 
-/** The main page's list: every open task from every page. What needs a time comes first. */
+/** The main page's list: every open task from every page in the order to do them, then what's for later. */
 export function Everything() {
-  const p = usePlanner(), group = new Map(p.state.tabs.map(t => [t.name, t.group])), place = new Map(p.state.tabs.map((t, n) => [t.name, n]))
-  const used = new Set<Item>(), pick = (f: (i: Item) => unknown) => p.live.filter(i => !used.has(i) && f(i) && used.add(i))
-  const left = pick(i => p.late.includes(i)).sort((a, b) => a.day.localeCompare(b.day) || byTime(a, b)), week = pick(i => i.day === 'This week'), soon = pick(i => !i.day && i.due && gap(p.today, i.due) <= 10).sort(byDue)
-  const rest = pick(i => !i.day && i.status !== 'Later').sort((a, b) => place.get(a.tab)! - place.get(b.tab)! || byDue(a, b)), later = pick(i => !i.day)
+  const p = usePlanner(), used = new Set<Item>(), pick = (f: (i: Item) => boolean) => inOrder(p.live.filter(i => !used.has(i) && f(i) && used.add(i)))
+  const later = pick(i => i.status === 'Later'), by = (n: number) => pick(i => isDate(i.day) && i.day <= plus(p.today, n))
+  const byDay = (list: Item[]) => list.sort((a, b) => (isDate(a.day) ? a.day : '9').localeCompare(isDate(b.day) ? b.day : '9')) // keeps the order within a day
+  const today = by(0), tomorrow = by(1), week = byDay([...by(6), ...pick(i => i.day === 'This week')]), next = byDay(by(13)), after = byDay(pick(i => isDate(i.day)))
   return (
     <Pane to="This week">
       <AddTask />
-      <Group name="From earlier days" items={left} late show={['day']} />
-      <Group name="This week" items={week} show={[]} />
-      <Group name="Due soon" items={soon} show={[]} />
-      {PARTS.map(([g, name]) => <Group key={g} name={name} fold items={rest.filter(i => (i.area === 'Classes' ? 'school' : group.get(i.tab) ?? 'rest') === g)} show={[]} />)}
-      <Group name="Later" fold shut items={later} show={[]} />
+      <Moved />
+      {!p.live.length && <p className="empty">Nothing to do. Add a task above, or press Write plans.</p>}
+      <Group name="Today" items={today} show={['time']} />
+      <Group name="Tomorrow" items={tomorrow} show={['time']} />
+      <Group name="This week" items={week} show={['day', 'time']} />
+      <Group name="Next week" items={next} show={['day', 'time']} />
+      <Group name="After that" items={after} show={['day', 'time']} />
+      <Group name="No day yet" items={pick(() => true)} show={['day', 'time']} />
+      <Group name="Later" items={byDay(later)} show={['day', 'time']} />
     </Pane>
   )
 }

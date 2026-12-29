@@ -1,17 +1,17 @@
 import { useDroppable } from '@dnd-kit/core'
 import { format } from 'date-fns'
 import { Flag } from 'lucide-react'
-import { allDayEvents, daysFrom } from '../lib/busy'
-import { at, sundayOf } from '../lib/dates'
+import { allDayEvents, daysFrom, pending } from '../lib/busy'
+import { at } from '../lib/dates'
 import { shortName } from '../lib/types'
 import { usePlanner } from '../store'
 import { Fill, freeWords } from './Bits'
 import { Chip } from './Row'
 import { Timeline } from './Timeline'
 
-/** The week. It stays beside every list, so anything can be dragged onto it. */
+/** Seven days, starting with today. It stays beside every list, so anything can be dragged onto it. */
 export function WeekCalendar() {
-  const p = usePlanner(), start = sundayOf(p.day), days = daysFrom(start, 7)
+  const p = usePlanner(), start = p.day, days = daysFrom(start, 7)
   return (
     <section className="hours-week" aria-label="Week">
       <div className="week-head"><span />{days.map(d => <DayHead key={d} day={d} first={start} />)}</div>
@@ -22,7 +22,7 @@ export function WeekCalendar() {
 
 /** The date, how full it is, and whatever has no hour: all-day events, deadlines, and tasks for any time that day. */
 function DayHead({ day, first }: { day: string; first: string }) {
-  const p = usePlanner(), info = p.info(day), past = day < p.today, { setNodeRef, isOver } = useDroppable({ id: `day|${day}` })
+  const p = usePlanner(), info = p.info(day), past = day < p.today, maybe = pending(info), { setNodeRef, isOver } = useDroppable({ id: `day|${day}` })
   // a deadline is named here only when nothing on the calendar comes before it
   const due = p.live.filter(i => i.due === day && i.day !== day && !(i.time && i.day < day) && ![...p.hints.on].some(([d, hs]) => d <= day && hs.some(h => h.item.id === i.id)))
   return (
@@ -35,7 +35,7 @@ function DayHead({ day, first }: { day: string; first: string }) {
         {due.map(i => <button key={i.id} className="chip dueline" data-late={day <= p.today || undefined} title={`${i.title} is due`} onClick={() => p.edit({ item: i })}><Flag size={10} /><span>{shortName(i)}</span></button>)}
         {info.loose.filter(i => i.day === day).map(i => <Chip key={i.id} item={i} />)}
         {info.loose.filter(i => i.day !== day).map(i => <button key={i.id} className="chip" data-again data-area={i.area} title={`${i.title}, again`} onClick={() => p.edit({ item: i })}>{shortName(i)}</button>)}
-        {info.hints.length > 1 && <button className="keep-all" title="Give these tasks the times suggested below" onClick={() => p.keep(info.hints)}>Keep all {info.hints.length}</button>}
+        {!past && maybe.length > 1 && <button className="keep-all" title="Put these tasks on your calendar at the times below" onClick={() => p.keep(maybe)}>Accept all {maybe.length}</button>}
       </div>
     </div>
   )

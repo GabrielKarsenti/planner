@@ -1,6 +1,6 @@
 import { format } from 'date-fns'
 import { PenLine } from 'lucide-react'
-import { at, plus, sundayOf } from '../lib/dates'
+import { at, plus } from '../lib/dates'
 import { usePlanner, type View } from '../store'
 import { Step } from './Bits'
 import { SettingsMenu } from './Settings'
@@ -20,7 +20,7 @@ export function Top() {
     <header className="top">
       <nav aria-label="Pages">{PAGES.map(([v, name]) => <button key={v} className="tab" aria-current={p.view === v ? 'page' : undefined} onClick={() => p.go(v)}>{name}</button>)}</nav>
       <div className="end">
-        {p.mode === 'calendar' && <><h1>{monthName(sundayOf(p.day))}</h1><Step back={() => p.setDay(plus(p.day, -7))} next={() => p.setDay(plus(p.day, 7))} now="This week" onNow={() => p.setDay(p.today)} names={['Week before', 'Week after']} /></>}
+        {p.mode === 'calendar' && <><h1>{monthName(p.day)}</h1><Step back={() => p.setDay(plus(p.day, -7))} next={() => p.setDay(plus(p.day, 7))} now="Today" onNow={() => p.setDay(p.today)} names={['Week before', 'Week after']} /></>}
         {p.view !== 'week' && <div className="seg" role="group" aria-label="Show as">{(['board', 'calendar'] as const).map(m => <button key={m} aria-pressed={p.mode === m} onClick={() => p.setMode(p.view, m)}>{m === 'board' ? 'Board' : 'Calendar'}</button>)}</div>}
         <button className="btn plain write-open" onClick={() => p.setWriting(true)}><PenLine size={14} />Write plans</button>
         <SettingsMenu />

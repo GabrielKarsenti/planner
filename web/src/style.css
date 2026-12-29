@@ -85,6 +85,9 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
 .dragging .divider { pointer-events: none }
 .pane[data-over] { background: var(--go-soft) }
 .pane > .empty { margin-top: 12px }
+.moved { display: flex; align-items: center; gap: 8px; margin: 10px 2px 0; font-size: .8125rem; color: var(--soft) }
+.moved button { font-weight: 600; color: var(--text) }
+.moved button:hover { text-decoration: underline }
 .bunch h2 { display: flex; align-items: center; gap: 7px; min-height: 28px; margin: 14px 0 4px; padding-left: 2px; color: var(--text) }
 .bunch h2[data-late] { color: var(--late) }
 .bunch h2 small { font-size: .75rem; font-weight: 500; color: var(--faint) }
@@ -123,10 +126,6 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
 .chat-link[data-asks] { color: var(--late); font-weight: 600 }
 .cards-list { display: flex; flex-direction: column; gap: 7px }
 .cards-list + .link { margin: 8px auto 0; display: block }
-.fold { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 28px; margin-left: -3px; font: inherit; color: inherit; text-align: left; border-radius: 5px }
-.fold svg { color: var(--soft); transition: transform .15s }
-.fold[aria-expanded=true] svg { transform: rotate(90deg) }
-.fold:hover { background: var(--hover) }
 
 /* boards */
 .board { flex: 1; min-width: 0; min-height: 0; display: flex; gap: 12px; padding: 14px; overflow-x: auto }
@@ -426,6 +425,12 @@ button.all:hover { background: var(--hover) }
 .links button svg { flex: none }
 .links button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .links a:hover, .links button:hover { text-decoration: underline }
+.on-cal { display: flex; align-items: center; gap: 7px; font-size: .8125rem; color: var(--soft) }
+.on-cal svg { flex: none }
+.on-cal[data-on] { color: var(--text) }
+.on-cal button { font-weight: 600; color: var(--soft) }
+.on-cal button:hover { color: var(--text); text-decoration: underline }
+.yes { display: flex; gap: 8px }
 .sheet footer { display: flex; justify-content: space-between; padding: 12px 20px; border-top: 1px solid var(--line) }
 .toast { font-family: inherit !important; font-size: .8125rem !important; background: light-dark(#2f3237, #f0f0f1) !important; color: light-dark(#fff, #1c1c1d) !important; border: 0 !important; border-radius: 8px !important; box-shadow: var(--float) !important }
 .toast [data-button] { background: none !important; color: light-dark(#8fe3b7, #146b42) !important; font-weight: 600 !important; font-size: .8125rem !important }

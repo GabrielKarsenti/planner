@@ -49,14 +49,19 @@ function usePlannerState() {
   const busy = useRef(0)
   const today = iso(clockNow), now = clockNow.getHours() * 60 + clockNow.getMinutes()
 
+  // A page left open overnight moves on to the new day, unless he's looking at another week.
+  const was = useRef(today)
+  useEffect(() => { if (was.current !== today) { const old = was.current; was.current = today; setDay(d => (d === old ? today : d)) } }, [today])
+
   const load = useCallback(async () => {
     if (busy.current) return
     try { const s = await api<State>('/api/state'); if (!busy.current) { setState(old => (JSON.stringify(old) === JSON.stringify(s) ? old : s)); setLost('') } } catch (e) { setLost((e as Error).message) }
   }, [])
   useEffect(() => {
     load()
-    const quick = setInterval(() => { if (!document.hidden) load(); setNow(new Date()) }, 15000)
-    const back = () => { load(); setNow(new Date()) }
+    const tick = () => setNow(old => (Math.floor(+old / 60000) === Math.floor(Date.now() / 60000) ? old : new Date())) // the page only redraws when the minute changes
+    const quick = setInterval(() => { if (!document.hidden) load(); tick() }, 15000)
+    const back = () => { load(); tick() }
     addEventListener('focus', back)
     return () => { clearInterval(quick); removeEventListener('focus', back) }
   }, [load])
@@ -135,6 +140,9 @@ function usePlannerState() {
     if (to !== i.day) changes.day = to
     if (time !== undefined && time !== i.time) changes.time = time
     if (!isDate(to) && i.time) changes.time = ''
+    // dropping it on an hour is a yes to that hour, and without one it leaves the calendar
+    const accepted = isDate(to) && (time ?? i.time) ? (time || i.accepted ? 'yes' : '') : ''
+    if (accepted !== i.accepted) changes.accepted = accepted
     if (!Object.keys(changes).length) return
     const when = to ? dayLabel(to, iso(new Date())) : ''
     change([{ op: 'update', id: i.id, changes }], when ? `Moved “${shortName(i)}” to ${/^(Today|Tomorrow|Yesterday|This week)$/.test(when) ? when.toLowerCase() : when}` : `“${shortName(i)}” has no day now`)
@@ -143,7 +151,7 @@ function usePlannerState() {
   const keep = useCallback((hs: Hint[]) => {
     const once = hs.filter((h, n) => hs.findIndex(x => x.item.id === h.item.id) === n), [h] = once
     if (!h) return
-    change(once.map(h => ({ op: 'update', id: h.item.id, changes: { time: fromMin(h.from), ...(!h.again && h.day !== h.item.day && { day: h.day }) } })), once.length > 1 ? `Set times for ${once.length} tasks` : `“${shortName(h.item)}” is set for ${clock(fromMin(h.from))}`)
+    change(once.map(h => ({ op: 'update', id: h.item.id, changes: { time: fromMin(h.from), accepted: 'yes', ...(!h.again && h.day !== h.item.day && { day: h.day }) } })), once.length > 1 ? `Added ${once.length} tasks to your calendar` : `“${shortName(h.item)}” is on your calendar at ${clock(fromMin(h.from))}`)
   }, [change])
   /** Puts a card between two others on a board, changing its status if the column is new. */
   const place = useCallback((i: Item, to: Column, before?: string, after?: string) => {
@@ -158,12 +166,14 @@ function usePlannerState() {
     if (to === 'Done') finish(i)
     else change([{ op: 'update', id: i.id, changes: { status: statusFor(i, to) } }], `Moved “${shortName(i)}” to ${to}`)
   }, [state, change, finish, load])
+  /** Puts back what the planner moved this morning. */
+  const undoMoves = useCallback(async (token: string) => { try { await api('/api/undo', { token }); toast('Put everything back where it was', { id: 'said', action: undefined, description: undefined }) } catch (e) { toast.error((e as Error).message) } finally { load() } }, [load])
   const openFile = useCallback(async (id: string, link: string) => { try { await api('/api/open', { id, link }) } catch (e) { toast.error((e as Error).message) } }, [])
   const saveSettings = useCallback(async (b: unknown) => { try { await api('/api/settings', b); await load() } catch (e) { toast.error((e as Error).message) } }, [load])
   const sort = useCallback((text: string) => api<{ by: 'model' | 'rules'; items: { words: string; area: string; minutes: number }[] }>('/api/sort', { text }), [])
 
   if (!state || !derived) return { ready: false as const, lost, load }
-  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, today, now, editing, edit: setEditing, writing, setWriting, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, move, keep, hints: derived.hints, send, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
+  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, today, now, editing, edit: setEditing, writing, setWriting, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, move, keep, undoMoves, hints: derived.hints, send, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
 }
 export type Planner = Extract<ReturnType<typeof usePlannerState>, { ready: true }>
 const Ctx = createContext<Planner | null>(null)

@@ -25,6 +25,14 @@ class Rules(unittest.TestCase):
         full = [item(f"x{n}", T, minutes=120, time="10:00", accepted="yes" if n else "") for n in range(3)]
         self.assertEqual(go(*full, item("a", T)), {"a": "2030-01-11"})
 
+    def test_only_three_days_ahead(self):
+        got = go(*[item(f"x{n}", T, minutes=300) for n in range(6)], item("far", "2030-01-20"))
+        self.assertEqual(sorted(got.values()), ["", "", "2030-01-11", "2030-01-12", "2030-01-13"])
+        self.assertNotIn("far", got)
+
+    def test_later_and_tentative_wait(self):
+        self.assertEqual(go(item("l", "2030-01-08", status="Later"), item("t", "2030-01-08", status="Tentative")), {})
+
     def test_never_past_a_deadline(self):
         got = go(*[item(f"x{n}", T, minutes=120, due="2030-01-11") for n in range(6)])
         self.assertTrue(got and all(d <= "2030-01-11" for d in got.values()))
@@ -105,6 +113,13 @@ class Whole(unittest.TestCase):
         e = {"start": iso(12), "end": iso(22), "allDay": False, "free": False, "declined": False, "calendar": "c"}
         (self.data / "calendar.json").write_text(json.dumps({"calendars": [{"id": "c", "title": "Me"}], "events": [e, {**e, "start": iso(13), "end": iso(15)}]}))
         room = self.make(lambda t: 3).rooms([], self.at(10, 8)); self.assertEqual((room(T), room("2030-01-11")), (180, 780))
+
+    def test_tentative_leaves_the_calendar(self):
+        self.v.update({"id": self.id, "changes": {"day": T, "time": "10:00", "accepted": "yes"}})
+        self.v.update({"id": self.id, "changes": {"status": "Tentative"}})
+        i = self.get(); self.assertEqual((i["status"], i["day"], i["time"], i["accepted"]), ("Tentative", "", "", ""))
+        self.v.update({"id": self.id, "changes": {"day": T}}); self.assertEqual((self.get()["status"], self.get()["day"]), ("To do", T))
+        self.v.update({"id": self.id, "changes": {"status": "Later"}}); self.assertEqual((self.get()["status"], self.get()["day"]), ("Later", T))
 
     def test_accepting_needs_a_day_and_a_time(self):
         with self.assertRaises(server.Bad): self.add(title="No time", day=T, accepted="yes")

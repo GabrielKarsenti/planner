@@ -1,8 +1,9 @@
 """Keeps the plan up to date by itself.
 
 Early each morning, whatever wasn't done moves to today. When that fills a day, what can wait moves to the next day with room.
+Only today and the next three days are planned. What doesn't fit in them loses its day and waits in the list on the left.
 Deadlines decide first. Then the Mac's built-in model says how much each task matters. It runs on this Mac, so nothing is sent anywhere.
-Days he accepted, times he typed, repeating plans and "Later" keep their place. The page shows what moved and can undo it.
+Days he accepted, times he typed, repeating plans, "Later" and "Tentative" keep their place. The page shows what moved and can undo it.
 """
 import json, re, threading, time
 from collections import defaultdict
@@ -11,6 +12,7 @@ from datetime import date, datetime, timedelta
 DAY = re.compile(r"\d{4}-\d\d-\d\d")
 STEP = re.compile(r"(.+?) (\d+) - ")
 FULL = 300  # minutes of tasks a day can take before something moves on
+AHEAD = 3   # days after today that get planned, the same as AHEAD in web/src/lib/busy.ts
 NIGHT = 4   # a late evening still belongs to the day before
 NOT_BUSY = re.compile(r"avail\w*b\w*ty|avalab|holiday|birthday|motorsport", re.I)
 name = lambda i: i["next"] if i["kind"] == "open" and i["next"] else i["title"]
@@ -38,26 +40,26 @@ def cycles(plans, today, step):
     return out
 
 
-def plan(items, today, step, room=lambda day: FULL, weight=lambda i: 3, ahead=45):
-    """The new day for every task that should move: {id: day}. It only ever moves things later, and never past a deadline."""
-    live = [i for i in items if i["status"] != "Done" and not i["split"] and DAY.fullmatch(i["day"])]
-    out = cycles([i for i in live if i["repeat"] and i["status"] != "Later"], today, step)
+def plan(items, today, step, room=lambda day: FULL, weight=lambda i: 3, ahead=AHEAD):
+    """The new day for every task that should move: {id: day}, or no day when it doesn't fit. It only ever moves things later, and never past a deadline."""
+    live = [i for i in items if i["status"] not in ("Done", "Later", "Tentative") and not i["split"] and DAY.fullmatch(i["day"])]
+    out = cycles([i for i in live if i["repeat"]], today, step)
     once = [i for i in live if not i["repeat"]]
     day = {i["id"]: max(i["day"], today) for i in once}
-    fixed = lambda i: i["day"] >= today and (i["accepted"] or i["time"] or i["status"] == "Later")
+    fixed = lambda i: i["day"] >= today and (i["accepted"] or i["time"])
     steps = {i["id"]: (i["project"], m[1], int(m[2])) for i in once for m in [STEP.match(i["title"])] if m}
     def waits(i, d):  # an earlier step of the same job comes after this day
         mine = steps.get(i["id"])
         return mine and any(s[:2] == mine[:2] and s[2] < mine[2] and day[k] > d for k, s in steps.items())
     by = {i["id"]: i["due"] for i in once}  # an earlier step has to be done by the time a later one is due or set
     for i in once:
-        mine, last = steps.get(i["id"]), min(filter(None, (i["due"], i["day"] if fixed(i) and i["status"] != "Later" else "")), default="")
+        mine, last = steps.get(i["id"]), min(filter(None, (i["due"], i["day"] if fixed(i) else "")), default="")
         for k, s in steps.items():
             if mine and last and s[:2] == mine[:2] and s[2] < mine[2]: by[k] = min(by[k] or last, last)
     def score(i, d):
         left = gap(d, by[i["id"]]) if by[i["id"]] else 21
-        return min(left, 21) - 4 * (weight(i) - 3) - 3 * (i["status"] == "In progress") + 60 * (i["status"] == "Later")
-    for n in range(ahead):
+        return min(left, 21) - 4 * (weight(i) - 3) - 3 * (i["status"] == "In progress")
+    for n in range(ahead + 1):
         d = after(today, n)
         here = [i for i in once if day[i["id"]] == d]
         stay = [i for i in here if fixed(i) or by[i["id"]] and by[i["id"]] <= d]
@@ -69,7 +71,7 @@ def plan(items, today, step, room=lambda day: FULL, weight=lambda i: 3, ahead=45
             size = i["minutes"] or 30
             if waits(i, d) or used and used + size > limit: day[i["id"]] = after(d, 1)
             else: used += size
-    out.update({i["id"]: day[i["id"]] for i in once if day[i["id"]] != i["day"]})
+    out.update({i["id"]: "" if day[i["id"]] > after(today, ahead) else day[i["id"]] for i in once if day[i["id"]] != i["day"]})
     return out
 
 

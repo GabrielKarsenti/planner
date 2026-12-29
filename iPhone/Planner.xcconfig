@@ -1,0 +1,8 @@
+// Local.xcconfig beside this file has the signing team, the app's id and the Mac's Tailscale name.
+PLANNER_ID = local.planner.phone
+DEVELOPMENT_TEAM =
+PLANNER_MAC =
+#include? "Local.xcconfig"
+PRODUCT_BUNDLE_IDENTIFIER = $(PLANNER_ID)
+// What the app and its widgets share.
+PLANNER_GROUP = group.$(PLANNER_ID)

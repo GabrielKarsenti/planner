@@ -39,7 +39,7 @@ function Lane({ name, cards, tab, area, label }: { name: Column; cards: Item[]; 
 
 function Card({ item, label }: { item: Item; label: string }) {
   const p = usePlanner(), { setNodeRef, listeners, attributes, isDragging } = useDraggable({ id: `card-${item.id}`, data: { item, card: true } }), done = item.status === 'Done'
-  const day = item.day && !done ? dayLabel(item.day, p.today) : '', facts = day || item.chat || item.minutes || item.took || done || (item.due && !done) || item.repeat
+  const day = item.day && !done ? dayLabel(item.day, p.today) : '', facts = day || item.chat || (p.state.sent[item.id] && !done) || item.minutes || item.took || done || (item.due && !done) || item.repeat
   return (
     <article ref={setNodeRef} className="card" data-card={item.id} data-area={item.area} data-done={done || undefined} data-held={isDragging || undefined} {...listeners}>
       {label && <span className="tag">{label}</span>}

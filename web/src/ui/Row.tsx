@@ -3,6 +3,7 @@ import { Check, Flag, MessageCircle, Repeat2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { ago } from '../lib/chats'
 import { clock, dayLabel, dueLabel, isDate, long, short } from '../lib/dates'
+import { NOW, WHO } from '../lib/sent'
 import { shortName, under, type Item } from '../lib/types'
 import { usePlanner } from '../store'
 
@@ -26,7 +27,8 @@ export function Due({ item }: { item: Item }) {
 }
 /** Opens the Claude chat a task came from. */
 export function ChatLink({ item }: { item: Item }) {
-  const p = usePlanner(), chat = p.state.chats.find(c => c.link === item.chat)
+  const p = usePlanner(), chat = p.state.chats.find(c => c.link === item.chat), sent = item.status === 'Done' ? undefined : p.state.sent[item.id]
+  if (sent) return <span className="chat-link sent" data-state={sent.state} title={sent.note || undefined}>{WHO[sent.to]} {NOW[sent.state]}</span>
   if (!item.chat) return null
   const asks = chat?.asks && item.status !== 'Done'
   return <a className="chat-link" href={item.chat} draggable={false} data-asks={asks || undefined} title={chat ? `Open “${chat.title}”${chat.note && `. ${chat.note}`}` : 'Open the chat'} onPointerDown={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}><MessageCircle size={12} />{asks ? 'Waiting for you' : chat ? ago(chat.last, Date.now()) : 'Chat'}</a>

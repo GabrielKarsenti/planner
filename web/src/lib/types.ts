@@ -17,12 +17,14 @@ export interface Item {
 export interface Tab { name: string; group: 'software' | 'engineering' | 'professional' | 'tutoring' | 'new' | 'lifestyle' | 'rest' | 'school'; area: Area; project: string }
 /** One chat in a section of Claude's sidebar. `asks` means Claude stopped to ask something. */
 export interface Chat { id: string; title: string; tab: string; link: string; last: number; asks: boolean; note: string }
+/** A task Claude or Swoop has. `asks` means it stopped to ask something, which `note` says. */
+export interface Sent { to: 'claude' | 'swoop'; state: 'working' | 'asks' | 'done' | 'failed' | 'stopped'; note: string; place: string; at: number }
 export interface Site { on: boolean; doing: string; checked: string; problem: string }
 export interface RawEvent { id: string; title: string; start: string; end: string; allDay: boolean; calendar: string; free: boolean; declined: boolean; place: string; /** He may change it. */ can?: boolean; repeats?: boolean; guests?: number }
 export interface Cal { id: string; title: string; source: string; extra: boolean; color: string; writable?: boolean }
 export interface Names { courses: string[]; projects: string[]; students: string[]; past?: string[]; lifestyle?: string[] }
 export interface Settings { dayStart: number; dayEnd: number; calendars: Record<string, { show: boolean; busy: boolean }>; /** The calendar plans are copied to: empty for the main Google one, or 'off'. */ google?: string }
-export interface State { items: Item[]; calendar: { status: 'ok' | 'denied' | 'missing'; copied?: string; calendars: Cal[]; events: RawEvent[] }; settings: Settings; names: Names; vault: string; tabs: Tab[]; chats: Chat[]; order: Record<string, string[]>; school: { canvas: Site; gradescope: Site }; google?: { calendar: string; problem: string } }
+export interface State { items: Item[]; calendar: { status: 'ok' | 'denied' | 'missing'; copied?: string; calendars: Cal[]; events: RawEvent[] }; settings: Settings; names: Names; vault: string; tabs: Tab[]; chats: Chat[]; sent: Record<string, Sent>; order: Record<string, string[]>; school: { canvas: Site; gradescope: Site }; google?: { calendar: string; problem: string } }
 export interface Ev { id: string; title: string; start: Date; end: Date; allDay: boolean; busy: boolean; area: Area; place: string; calendar: string; can?: boolean; repeats?: boolean; guests?: number; /** The calendar's own id. */ home?: string }
 export interface Draft { title: string; area: Area; project: string; day: string; time: string; minutes: number | null; due: string; repeat: Repeat; notes: string; picked: boolean }
 export type Op = { op: 'create'; fields: Record<string, unknown> } | { op: 'update'; id: string; changes: Record<string, unknown>; notesWere?: string } | { op: 'finish' | 'delete'; id: string }

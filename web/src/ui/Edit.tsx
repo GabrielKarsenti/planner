@@ -5,6 +5,7 @@ import { isDate } from '../lib/dates'
 import { AREAS, EVERY, topic, type Area, type Item, type Repeat } from '../lib/types'
 import { usePlanner } from '../store'
 import { Channel } from './Row'
+import { SendOff } from './Send'
 import { TookField } from './Took'
 import { DayButton, DoneButton, DueButton, LengthSelect, TimeField } from './When'
 
@@ -27,8 +28,13 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
   const save = async () => {
     if (!f.title.trim()) return
     if (item && !dirty) return p.edit(null)
-    const ok = await p.change([item ? { op: 'update', id: item.id, changes, ...('notes' in changes ? { notesWere: start.notes } : {}) } : { op: 'create', fields: Object.fromEntries(keys.map(k => [k, f[k]])) }], item ? `Saved “${f.title}”` : `Added “${f.title}”`)
-    if (ok) p.edit(null)
+    if (await keep()) p.edit(null)
+  }
+  const keep = () => p.change([item ? { op: 'update', id: item.id, changes, ...('notes' in changes ? { notesWere: start.notes } : {}) } : { op: 'create', fields: Object.fromEntries(keys.map(k => [k, f[k]])) }], item ? `Saved “${f.title}”` : `Added “${f.title}”`)
+  /** What's typed here is saved first, so it goes along. A new name gives the note a new id. */
+  const send = async (to: 'claude' | 'swoop') => {
+    const id = dirty ? (await keep())?.[0] : item!.id
+    if (id && await p.send(id, to)) p.edit(null)
   }
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Enter' && e.metaKey) { e.preventDefault(); save() } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) })
   const places = f.area === 'Classes' ? p.state.names.courses.filter(c => !p.state.names.past?.includes(c)) : f.area === 'Projects' ? p.state.names.projects : f.area === 'Lifestyle' ? p.state.names.lifestyle ?? [] : []
@@ -42,6 +48,7 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
         <fieldset className="choice"><legend>Status</legend><div>{[open ? 'Needs me' : 'To do', 'In progress', 'Later', 'Done'].map(s => <label key={s}><input type="radio" name="status" checked={f.status === s} onChange={() => set({ status: s })} /><span>{s}</span></label>)}</div></fieldset>
         {open && <label className="line"><span>What to do</span><textarea rows={3} value={f.next} onChange={e => set({ next: e.target.value })} /></label>}
         {!open && f.next && <p className="asked">{f.next}</p>}
+        {item && start.status !== 'Done' && f.status !== 'Done' && <SendOff id={item.id} ready={!!f.title.trim()} onSend={send} />}
         <div className="facts">
         <div className="line"><span>Day</span><DayButton value={f.day} onChange={day => set({ day, ...(isDate(day) ? {} : { time: '' }) })} /></div>
         <label className="line"><span>Time</span><TimeField value={f.time} onChange={time => set({ time, ...(time && !isDate(f.day) ? { day: p.today } : {}) })} /></label>

@@ -23,7 +23,7 @@ REPEATS = ["", "Daily", "Every 3 days", "Weekdays", "Weekly", "Monthly"]
 SIZES = {"Small": 30, "Medium": 90, "Big": 180}
 FOLDERS = {"plan": "Open Work/Planner Items", "open": "Open Work/Open Items"}
 TYPES = {"plan": "plan-item", "open": "open-item"}
-PLAN_KEYS = ["title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "done", "took", "took_by", "source", "chat", "next"]
+PLAN_KEYS = ["title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "done", "took", "took_by", "source", "chat", "next", "part_of"]
 LOCK = threading.RLock()
 
 
@@ -54,7 +54,7 @@ def fields(head):
 def scalar(key, value):
     if value in (None, ""): return ""
     s = str(value)
-    if key in ("title", "next", "time", "project", "chat"): return " " + json.dumps(s, ensure_ascii=False)
+    if key in ("title", "next", "time", "project", "chat", "part_of"): return " " + json.dumps(s, ensure_ascii=False)
     return " " + s
 
 def with_fields(text, changes):
@@ -152,7 +152,7 @@ class Vault:
             "project": project, "day": day, "time": time_ if re.fullmatch(r"\d\d:\d\d", time_) else "", "minutes": minutes, "size": size,
             "due": f.get("due", "") if re.fullmatch(r"\d{4}-\d\d-\d\d", f.get("due", "")) else "", "repeat": f.get("repeat", "") if f.get("repeat", "") in REPEATS else "",
             "next": f.get("next", ""), "chat": f.get("chat", "") if re.match(r"(claude|codex|https):", f.get("chat", "")) else "",
-            "notes": body.strip(), "path": str(path), "source": f.get("source", "") if kind == "plan" else "",
+            "notes": body.strip(), "path": str(path), "source": f.get("source", "") if kind == "plan" else "", "partOf": label(f.get("part_of")) if kind == "plan" else "",
             "done": (f.get("done", "") if kind == "plan" or re.fullmatch(r"\d{4}-\d\d-\d\d", f.get("done", "")) else date.fromtimestamp(st.st_mtime).isoformat()) if kind == "plan" or status == "Done" else "",
             "took": int(f["took"]) if re.fullmatch(r"[1-9]\d{0,3}", f.get("took", "")) else None, "tookGuess": f.get("took_by") == "estimate", "guessed": False, "saved": int(st.st_mtime * 1000),
         }
@@ -166,6 +166,8 @@ class Vault:
                 try: item = self.read(kind, path)
                 except OSError: continue
                 if item: out.append(item)
+        left = {i["partOf"] for i in out if i["partOf"] and i["status"] != "Done"}
+        for i in out: i["split"] = i["kind"] == "open" and i["status"] != "Done" and Path(i["path"]).stem in left  # its open steps stand in for it, and it comes back once they're all done
         done = [i for i in out if i["status"] == "Done" and i["took"]]
         for i in out:
             if not i["minutes"] and i["status"] != "Done": i["minutes"], i["guessed"] = estimate(i, done), True  # shown, never written into the note
@@ -173,7 +175,7 @@ class Vault:
 
     # ----- checks -----
     def clean(self, kind, c):
-        allowed = {"plan": {"title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "notes", "next", "chat", "done", "took", "took_by"},
+        allowed = {"plan": {"title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "notes", "next", "chat", "done", "took", "took_by", "part_of"},
                    "open": {"status", "next", "day", "time", "size", "minutes", "due", "chat", "done", "took", "took_by"}}[kind]
         out = {}
         for k, v in c.items():
@@ -196,6 +198,10 @@ class Vault:
             elif k == "repeat" and v not in REPEATS: raise Bad("That repeat isn't one the planner uses.")
             elif k == "size" and v not in SIZES: raise Bad("Size is Small, Medium or Big.")
             elif k == "chat" and v and not re.fullmatch(r"claude://claude\.ai/epitaxy/local_[\w-]{8,60}", v): raise Bad("That isn't a link to a Claude chat.")
+            elif k == "part_of":
+                v = label(v.strip())
+                if v and v not in {p.stem for p in self.folder("open").glob("*.md")}: raise Bad("The Open Work note this step belongs to isn't there.")
+                v = v and f"[[{v}]]"
             elif k in ("title", "next", "project"):
                 v = " ".join(v.split())[:300]
                 if k == "title" and not v: raise Bad("Give it a name first.")
@@ -229,7 +235,7 @@ class Vault:
             if k == "done":
                 if c.get("status") == "Done": lines.append(f"done: {c.get('done') or date.today().isoformat()}\n")
                 continue
-            if k in ("chat", "took", "took_by", "next") and not v: continue
+            if k in ("chat", "took", "took_by", "next", "part_of") and not v: continue
             if k == "source":
                 if source: lines.append(f"source: {source}\n")
                 continue
@@ -416,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/settings": r = save_settings(b); G.wake.set()
             elif self.path == "/api/event": r = G.edit(b)
             elif self.path == "/api/order": r = save_order(b)
-            elif self.path == "/api/send": r = {"send": H.send, "open": H.open, "stop": H.stop}[b.get("do")](b); G.wake.set()
+            elif self.path == "/api/send": r = {"send": H.send, "stop": H.stop}[b.get("do")](b); G.wake.set()
             elif self.path == "/api/school": X.do(b); r = X.state()
             else: return self.out(404, {})
             self.out(200, r)
@@ -466,7 +472,7 @@ def state():
     items = V.items()
     cal = {**cal, "events": G.others(cal.get("events", []), items)}
     tabs = T.tabs({i["project"] for i in items if i["area"] != "Classes"}); own = {t["name"] for t in tabs}
-    return {"items": [{**i, "tab": T.of(i, own)} for i in items], "tabs": tabs, "chats": T.talks(), "sent": H.state(items), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
+    return {"items": [{**i, "tab": T.of(i, own)} for i in items if not i["split"]], "tabs": tabs, "chats": T.talks(), "sent": H.state(items), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
 
 def sort_text(text):
     text = text.strip()
@@ -499,8 +505,7 @@ if __name__ == "__main__":
     p.add_argument("--watch-calendar", action="store_true", help="keep the calendar copy fresh without the Planner window")
     p.add_argument("--no-google", action="store_true", help="read the calendar but never change it")
     p.add_argument("--claude", type=Path, default=CONFIG, help="the Claude app's settings file, for the project tabs")
-    p.add_argument("--cli", type=Path, default=HOME / ".local/bin/claude", help="the claude command, for tasks sent to Claude")
-    p.add_argument("--jobs", type=Path, default=HOME / ".claude/jobs", help="where Claude keeps the state of its background chats")
+    p.add_argument("--talks", type=Path, default=HOME / ".claude/projects", help="where Claude keeps its chats, to find the one a task was sent to")
     p.add_argument("--door", type=Path, default=HOME / "Library/Application Support/Swoop/ask.sock", help="where Swoop takes requests")
     p.add_argument("--canvas", default="https://canvas.instructure.com")
     p.add_argument("--gradescope", default="https://www.gradescope.com")
@@ -510,12 +515,13 @@ if __name__ == "__main__":
     X = School(V, A.helper, A.data, LOCK, {"canvas": A.canvas.rstrip("/"), "gradescope": A.gradescope.rstrip("/")})
     G = Google(V, A.data, A.helper, LOCK, lambda: load("settings.json", {}), step, Bad, write)
     C = ChatTodos(V, T, A.data, LOCK, load, write)
-    H = Handoff(V, lambda i: T.of(i, {t["name"] for t in T.tabs({i["project"]})}), A.data, LOCK, load, write, Bad, claude=A.cli, jobs=A.jobs, door=A.door)
+    H = Handoff(V, lambda i: T.of(i, {t["name"] for t in T.tabs({i["project"]})}), lambda: T.tabs() and T.names, A.data, LOCK, load, write, Bad, chats=T.folder, talks=A.talks, door=A.door)
     V.renamed = keep_order
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(("127.0.0.1", A.port), Handler)
     if A.watch_calendar: threading.Thread(target=watch_calendar, args=(A.helper,), daemon=True).start()
     threading.Thread(target=X.keep_fresh, daemon=True).start()
     threading.Thread(target=C.keep_matched, daemon=True).start()
+    threading.Thread(target=H.keep_matched, daemon=True).start()
     if not A.no_google: threading.Thread(target=G.keep_synced, daemon=True).start()
     server.serve_forever()

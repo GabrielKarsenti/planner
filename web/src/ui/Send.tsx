@@ -9,11 +9,11 @@ export function SendOff({ id, ready, onSend }: { id: string; ready: boolean; onS
   const run = (what: string, go: () => Promise<unknown>) => async () => { setWait(what); try { await go() } finally { setWait('') } }
   return (
     <section className="send" aria-label="Hand it off">
-      {sent && <div className="send-now" data-state={sent.state} role="status"><p><b>{WHO[sent.to]} {NOW[sent.state]}</b>{sent.to === 'claude' && <span> in {sent.place}</span>}</p>{sent.note && <p>{sent.note}</p>}{sent.to === 'swoop' && sent.state === 'asks' && <p>Answer in Swoop’s bar.</p>}</div>}
+      {sent && <div className="send-now" data-state={sent.state} role="status"><p><b>{WHO[sent.to]} {NOW[sent.state]}</b></p>{sent.state === 'waiting' && <p>Press Return in the Claude app to start it.{sent.place && ` The chat goes in your ${sent.place} section.`}</p>}{sent.note && <p>{sent.note}</p>}{sent.to === 'swoop' && sent.state === 'asks' && <p>Answer in Swoop’s bar.</p>}</div>}
       <div>
-        {sent?.to === 'claude' && sent.state !== 'working' && <button type="button" className={sent.state === 'asks' ? 'btn' : 'btn plain'} disabled={!!wait} onClick={run('open', async () => { if (await p.send(id, 'open')) p.edit(null) })}><MessageCircle size={14} />{wait === 'open' ? 'Opening…' : sent.state === 'asks' ? 'Answer in Claude' : 'Open the chat'}</button>}
         {busy ? <button type="button" className="btn plain" disabled={!!wait} onClick={run('stop', () => p.send(id, 'stop'))}><Square size={12} />{wait === 'stop' ? 'Stopping…' : 'Stop'}</button> : <>
-          <button type="button" className="btn plain" disabled={!ready || !!wait} title="Starts a new Claude chat in this project’s folder" onClick={run('claude', () => onSend('claude'))}><MessageCircle size={14} />{wait === 'claude' ? 'Starting Claude…' : 'Send to Claude'}</button>
+          {sent?.state === 'waiting' && <button type="button" className="btn plain" disabled={!!wait} onClick={run('stop', () => p.send(id, 'stop'))}>Never mind</button>}
+          <button type="button" className="btn plain" disabled={!ready || !!wait} title="Opens a new Claude chat that goes in this task’s section" onClick={run('claude', () => onSend('claude'))}><MessageCircle size={14} />{wait === 'claude' ? 'Opening Claude…' : sent?.state === 'waiting' ? 'Open it again' : 'Send to Claude'}</button>
           <button type="button" className="btn plain" disabled={!ready || !!wait} title="Swoop does it in the apps on this Mac" onClick={run('swoop', () => onSend('swoop'))}><MousePointerClick size={14} />{wait === 'swoop' ? 'Starting Swoop…' : 'Send to Swoop'}</button></>}
       </div>
     </section>

@@ -18,7 +18,7 @@ export interface Tab { name: string; group: 'software' | 'engineering' | 'profes
 /** One chat in a section of Claude's sidebar. `asks` means Claude stopped to ask something. */
 export interface Chat { id: string; title: string; tab: string; link: string; last: number; asks: boolean; note: string }
 /** A task Claude or Swoop has. `asks` means it stopped to ask something, which `note` says. */
-export interface Sent { to: 'claude' | 'swoop'; state: 'working' | 'asks' | 'done' | 'failed' | 'stopped'; note: string; place: string; at: number }
+export interface Sent { to: 'claude' | 'swoop'; state: 'waiting' | 'working' | 'asks' | 'done' | 'failed' | 'stopped'; note: string; place: string; at: number }
 export interface Site { on: boolean; doing: string; checked: string; problem: string }
 export interface RawEvent { id: string; title: string; start: string; end: string; allDay: boolean; calendar: string; free: boolean; declined: boolean; place: string; /** He may change it. */ can?: boolean; repeats?: boolean; guests?: number }
 export interface Cal { id: string; title: string; source: string; extra: boolean; color: string; writable?: boolean }

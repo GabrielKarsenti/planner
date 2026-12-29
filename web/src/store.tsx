@@ -71,13 +71,13 @@ function usePlannerState() {
   const reading = !!state && Object.values(state.school).some(s => s.doing)
   useEffect(() => { if (!reading) return; const t = setInterval(load, 1500); return () => clearInterval(t) }, [reading, load])
   // The same while Claude or Swoop is busy with a task.
-  const away = !!state && Object.values(state.sent).some(s => s.state === 'working' || s.state === 'asks')
+  const away = !!state && Object.values(state.sent).some(s => s.state === 'working' || s.state === 'asks' || s.state === 'waiting')
   useEffect(() => { if (!away) return; const t = setInterval(() => { if (!document.hidden) load() }, 4000); return () => clearInterval(t) }, [away, load])
-  /** Hands a task to Claude or Swoop, stops it, or opens Claude's chat about it. */
-  const send = useCallback(async (id: string, what: 'claude' | 'swoop' | 'open' | 'stop'): Promise<boolean> => {
+  /** Hands a task to Claude or Swoop, or takes it back. */
+  const send = useCallback(async (id: string, what: 'claude' | 'swoop' | 'stop'): Promise<boolean> => {
     try {
-      const r = await api<{ place?: string }>('/api/send', what === 'open' || what === 'stop' ? { do: what, id } : { do: 'send', id, to: what })
-      if (what === 'claude') toast(`Claude started on it in ${r.place}`, { id: 'said', action: undefined, description: undefined })
+      const r = await api<{ place?: string }>('/api/send', what === 'stop' ? { do: what, id } : { do: 'send', id, to: what })
+      if (what === 'claude') toast('Press Return in Claude to start it', { id: 'said', action: undefined, description: r.place ? `The chat goes in your ${r.place} section.` : undefined })
       if (what === 'swoop') toast('Swoop started on it', { id: 'said', action: undefined, description: undefined })
       return true
     } catch (e) { toast.error((e as Error).message); return false } finally { load() }

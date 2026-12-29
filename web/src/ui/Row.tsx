@@ -59,9 +59,3 @@ export function Row({ item, show = [], children }: { item: Item; show?: ('day' |
     </div>
   )
 }
-
-/** A task for any time that day, at the top of its column. */
-export function Chip({ item }: { item: Item }) {
-  const p = usePlanner(), { setNodeRef, listeners, attributes, isDragging } = useDraggable(drag(item, `chip-${item.id}`, true))
-  return <button ref={setNodeRef} className="chip" data-p={hueOf(item)} data-held={isDragging || undefined} {...attributes} {...listeners} role="button" aria-roledescription="draggable task" title={item.title} data-picked={p.picked?.includes(item.id) || undefined} onContextMenu={p.menuFor({ item })} onClick={e => p.tap(item, e)}>{item.time && <b>{clock(item.time).replace(/ ([AP])M/, (_, x) => x.toLowerCase())} </b>}{shortName(item)}</button>
-}

@@ -42,10 +42,10 @@ export function DueButton({ value, onChange }: { value: string; onChange: (d: st
 }
 
 /** A time you can just type: 6, 6:30 or 18:30. */
-export function TimeField({ value, onChange }: { value: string; onChange: (t: string) => void }) {
+export function TimeField({ value, onChange, label = 'Time', placeholder = 'Any time' }: { value: string; onChange: (t: string) => void; label?: string; placeholder?: string }) {
   const [text, setText] = useState<string | null>(null), [bad, setBad] = useState(false)
   const done = () => { if (text === null) return; const t = readTime(text); if (t === null) return setBad(true); setText(null); setBad(false); if (t !== value) onChange(t) }
-  return <input className="time" aria-label="Time" aria-invalid={bad || undefined} title={bad ? 'Type a time like 6, 6:30 pm or 18:30' : undefined} placeholder="Any time" value={text ?? (value ? clock(value) : '')} onFocus={e => e.target.select()} onChange={e => { setText(e.target.value); setBad(false) }} onBlur={done}
+  return <input className="time" aria-label={label} aria-invalid={bad || undefined} title={bad ? 'Type a time like 6, 6:30 pm or 18:30' : undefined} placeholder={placeholder} value={text ?? (value ? clock(value) : '')} onFocus={e => e.target.select()} onChange={e => { setText(e.target.value); setBad(false) }} onBlur={done}
     onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); done() } if (e.key === 'Escape' && text !== null) { e.stopPropagation(); setText(null); setBad(false) } }} />
 }
 

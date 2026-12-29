@@ -195,6 +195,7 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
 .lane h2 .sum { margin-left: auto }
 .how-long { display: grid; gap: 7px; margin-top: 7px }
 .how-long > span:last-child { display: flex; flex-wrap: wrap; gap: 5px }
+.how-long label { display: flex; align-items: center; gap: 8px }
 .how-long button { height: 28px; padding: 0 10px; border-radius: 5px; background: light-dark(#474c54, #dcdde0); font-size: .8125rem; font-weight: 600; color: inherit }
 .how-long button:hover { background: light-dark(#5a606a, #cbccd1) }
 .how-long input.time { width: 76px; background: none; border-color: light-dark(#7b828d, #8a8b91); color: inherit }
@@ -268,8 +269,8 @@ button.line-item { cursor: pointer }
 .picks input[type=color] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer }
 
 /* the week */
-.hours-week { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--card) }
-.week-head { flex: none; display: grid; grid-template-columns: 52px repeat(var(--days, 7), minmax(0, 1fr)); border-bottom: 1px solid var(--line); overflow: hidden; scrollbar-gutter: stable }
+.days-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--card) }
+.week-head { flex: none; display: grid; grid-template-columns: repeat(var(--days, 7), minmax(0, 1fr)); border-bottom: 1px solid var(--line); overflow: hidden; scrollbar-gutter: stable }
 .week-head > div { min-width: 0; padding: 8px 6px; border-left: 1px solid var(--line); transition: background .15s }
 .week-head > div[data-over] { background: var(--go-soft); box-shadow: inset 0 0 0 2px var(--go) }
 .week-head h2 { display: flex; align-items: center; justify-content: center; gap: 5px; height: 30px; margin-bottom: 6px; font-weight: 500 }
@@ -284,25 +285,20 @@ button.line-item { cursor: pointer }
 .chip.dueline:hover { background: var(--hover) }
 .chip.dueline span { overflow: hidden; text-overflow: ellipsis }
 .chip.dueline svg { flex: none; color: var(--ink) }
-.hours-week .col-hours { border-left: 1px solid var(--line); margin-left: 0 }
-.hours-week .timeline { position: relative; padding: 0; scrollbar-gutter: stable; overscroll-behavior: contain }
-.lines { position: absolute; inset: 0 0 auto 52px; pointer-events: none }
-.lines i { position: absolute; inset-inline: 0; height: 1px; background: var(--line) }
-.lines i[data-part] { background: none; border-top: 1px dotted var(--line) }
-.hours-week .hours span:first-child { translate: 0 3px }
-.aim { position: absolute; inset-inline: 2px 3px; z-index: 3; padding: 2px 6px; border-radius: 4px; background: var(--tint); color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); font-size: .75rem; line-height: 1.2; overflow: hidden; pointer-events: none }
-.aim b { font-weight: 600; white-space: nowrap }
+.week-head > div:first-child, .day-list:first-child { border-left: 0 }
 .block[data-done] { opacity: .6 }
 .block[data-done] b { text-decoration: line-through }
 
-/* hours */
-.timeline { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 10px 6px 30px 0 }
-.hours { position: relative; flex: none; width: 52px }
-.hours span[data-part] { opacity: .75 }
-.hours span { position: absolute; right: 8px; translate: 0 -50%; font-size: .6875rem; font-weight: 500; color: var(--faint); white-space: nowrap }
-.col-hours { position: relative; flex: 1; min-width: 0; margin-left: 3px; cursor: cell }
-.block { position: absolute; display: flex; gap: 5px; padding: 3px 6px; border-radius: 4px; overflow: hidden; font-size: .75rem; line-height: 1.3; cursor: default }
-.block b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis }
+/* a list per day */
+.days { flex: 1; min-height: 0; overflow: auto; display: flex; scrollbar-gutter: stable; overscroll-behavior: contain }
+.day-list { flex: 1; min-width: 0; min-height: 100%; height: max-content; display: flex; flex-direction: column; gap: 3px; padding: 6px 5px 40px; border-left: 1px solid var(--line) }
+.add-here { flex: none; display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 6px; border-radius: 4px; color: var(--faint); font-size: .75rem; font-weight: 500 }
+.add-here:hover, .add-here:focus-visible { background: var(--hover); color: var(--text) }
+.aim { position: relative; flex: none; height: 0; z-index: 3; pointer-events: none }
+.aim::before { content: ''; position: absolute; inset: -3px 0 auto; height: 3px; border-radius: 2px; background: var(--ink) }
+.aim b { position: absolute; top: -11px; right: 0; padding: 1px 6px; border-radius: 4px; background: var(--ink); color: var(--card); font-size: .6875rem; font-weight: 600; line-height: 1.5; white-space: nowrap }
+.block { position: relative; flex: none; display: flex; gap: 5px; padding: 3px 6px; border-radius: 4px; overflow: hidden; font-size: .75rem; line-height: 1.3; cursor: default }
+.block b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines, 1); font-weight: 600; overflow: hidden; overflow-wrap: anywhere }
 .block span { font-weight: 500 }
 .block.event { background: var(--hue); color: var(--on) }
 .block.event[data-free] { background: var(--card); color: var(--soft); box-shadow: inset 0 0 0 1px var(--edge) }
@@ -312,21 +308,22 @@ button.line-item { cursor: pointer }
 .block > .check, .block > .keep, .block > .grow { z-index: 1 }
 .block > button:not(.check) { flex: 1; min-width: 0; align-self: stretch; display: flex; flex-direction: column; justify-content: flex-start; cursor: grab }
 .block .check { width: 14px; height: 14px; margin-top: 1px; border-color: var(--ink) }
-.block[data-size] b { white-space: nowrap }
-.block[data-size=small].event, .block[data-size=small] > button:not(.check), .block[data-size=tiny].event, .block[data-size=tiny] > button:not(.check) { display: flex; flex-direction: row; gap: 6px }
-.block[data-size=tiny] { padding-block: 0; line-height: 1.25; font-size: .6875rem }
+.block[data-size] { align-items: center; padding-block: 0 }
+.block[data-size] > button:not(.check):not(.keep) { flex-direction: row; align-items: center; justify-content: space-between; gap: 6px }
+.block[data-size] .check { margin-top: 0 }
+.block .check[data-on] { background: var(--ink); color: var(--card) }
+.block.loose:not([data-size]) { align-items: flex-start }
 .block[data-size] span { flex: none }
 .block[data-size] b { flex: 0 1 auto; min-width: 0 }
 .block.maybe { background: var(--card); color: var(--ink); outline: 1px dashed var(--ink); outline-offset: -1px }
 .block.maybe:hover { background: var(--tint) }
-.block.maybe[data-size] > button:not(.keep) span { display: none }
 .block > .keep { position: absolute; inset: 2px 2px auto auto; flex: none; padding: 1px 7px; border-radius: 3px; background: var(--ink); color: var(--card); font-size: .6875rem; font-weight: 600; line-height: 1.5; cursor: pointer; opacity: 0 }
 .block.maybe:hover .keep, .keep:focus-visible { opacity: 1 }
 @media (hover: none) { .block > .keep { opacity: 1 } }
 .keep-all { padding: 1px 6px; border-radius: 4px; color: var(--soft); font-size: .75rem; font-weight: 500; line-height: 1.45 }
 .keep-all:hover { background: var(--hover); color: var(--text) }
 .grow { position: absolute; inset: auto 0 0; height: 7px; cursor: ns-resize; touch-action: none }
-.now { position: absolute; inset-inline: 0; height: 2px; background: light-dark(#d93f33, #ff6a5e); pointer-events: none; z-index: 2 }
+.now { position: relative; flex: none; height: 2px; margin-block: 1px; border-radius: 1px; background: light-dark(#d93f33, #ff6a5e); pointer-events: none }
 .now::before { content: ''; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: inherit }
 .dragging, .dragging * { cursor: grabbing !important }
 .held { display: flex; align-items: center; gap: 9px; width: max-content; max-width: 280px; padding: 7px 12px 7px 10px; border-radius: 6px; background: var(--lift); box-shadow: var(--float); font-weight: 500; cursor: grabbing }
@@ -376,7 +373,7 @@ button.line-item { cursor: pointer }
 .several .sq { width: 32px; height: 32px; border-color: transparent; background: none; box-shadow: none }
 
 /* today's column, lit from top to bottom */
-.week-head > div[data-today]:not([data-over]), .col-hours[data-today] { background: light-dark(#f0f9f4, #202b26) }
+.week-head > div[data-today]:not([data-over]), .day-list[data-today] { background: light-dark(#f0f9f4, #202b26) }
 
 /* writing */
 .day-head { margin-bottom: 8px }
@@ -578,9 +575,8 @@ button.all:hover { background: var(--hover) }
   .lane { flex-basis: 78vw; max-width: 300px }
   .board { scroll-snap-type: x proximity; scroll-padding: 14px }
   .lane { scroll-snap-align: start }
-  .hours-week { overflow: auto }
-  .week-head, .hours-week .timeline { min-width: 760px }
-  .hours-week .timeline { flex: none; overflow: visible }
+  .days-view { overflow: auto hidden }
+  .week-head, .days-view .days { min-width: 760px }
   .page.split { overflow: auto; display: block }
   .split > .list { overflow: visible; padding: 18px 16px 12px }
   .panel { width: auto; border: 0; border-top: 1px solid var(--line) }

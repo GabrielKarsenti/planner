@@ -11,7 +11,7 @@ import { SendOff } from './Send'
 import { TookField } from './Took'
 import { DayButton, DoneButton, DueButton, LengthSelect, TimeField } from './When'
 
-const BLANK = { title: '', area: 'Personal' as Area, project: '', day: '', time: '', minutes: null as number | null, due: '', repeat: '' as Repeat, notes: '', status: 'To do', next: '', chat: '', took: null as number | null, done: '', accepted: '' as Item['accepted'] }
+const BLANK = { title: '', area: 'Personal' as Area, project: '', day: '', time: '', minutes: null as number | null, due: '', repeat: '' as Repeat, notes: '', status: 'To do', next: '', chat: '', took: null as number | null, done: '', ended: '', accepted: '' as Item['accepted'] }
 type Form = typeof BLANK
 
 export function EditSheet() {
@@ -26,7 +26,7 @@ export function EditSheet() {
 function Sheet({ item, first }: { item: Item | null; first: Form }) {
   const p = usePlanner(), [start] = useState(first), [f, setF] = useState(first), [mine, setMine] = useState(false), open = item?.kind === 'open'
   const same = !!item && item.area === f.area && item.project === f.project, hue = hueOf({ area: f.area, project: f.project, tab: same ? item.tab : undefined }, p.state.tabs)
-  const set = (c: Partial<Form>) => setF(x => ({ ...x, ...c })), keys = (open ? ['status', 'next', 'day', 'time', 'minutes', 'due', 'chat', 'took', 'done', 'accepted'] : ['title', 'status', 'area', 'project', 'day', 'time', 'minutes', 'due', 'repeat', 'notes', 'chat', 'took', 'done', 'accepted']) as (keyof Form)[]
+  const set = (c: Partial<Form>) => setF(x => ({ ...x, ...c })), keys = (open ? ['status', 'next', 'day', 'time', 'minutes', 'due', 'chat', 'took', 'done', 'ended', 'accepted'] : ['title', 'status', 'area', 'project', 'day', 'time', 'minutes', 'due', 'repeat', 'notes', 'chat', 'took', 'done', 'ended', 'accepted']) as (keyof Form)[]
   const changes = Object.fromEntries(keys.filter(k => f[k] !== start[k] || (k === 'took' && mine && item?.tookGuess)).map(k => [k, f[k]])), dirty = Object.keys(changes).length > 0
   const save = async () => {
     if (!f.title.trim()) return
@@ -63,7 +63,7 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
         <Dialog.Close className="sq" aria-label="Close"><X size={18} /></Dialog.Close></header>
       <div className="sheet-body">
         {open ? <h2 className="big-title">{topic(f)}</h2> : <textarea className="big-title" aria-label="Name" placeholder="What needs doing?" rows={1} autoFocus={!item} value={f.title} onChange={e => set({ title: e.target.value.replace(/\n/g, ' ') })} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />}
-        <fieldset className="choice"><legend>Status</legend><div>{[open ? 'Needs me' : 'To do', 'In progress', 'Later', 'Tentative', 'Done'].map(s => <label key={s}><input type="radio" name="status" checked={f.status === s} onChange={() => set({ status: s })} /><span>{s}</span></label>)}</div></fieldset>
+        <fieldset className="choice"><legend>Status</legend><div>{[open ? 'Needs me' : 'To do', 'In progress', 'Later', 'Tentative', 'Done'].map(s => <label key={s}><input type="radio" name="status" checked={f.status === s} onChange={() => set({ status: s, ...(s === 'Done' && start.status !== 'Done' ? { ended: fromMin(p.now) } : s !== 'Done' ? { ended: '' } : {}) })} /><span>{s}</span></label>)}</div></fieldset>
         {open && <label className="line"><span>What to do</span><textarea rows={3} value={f.next} onChange={e => set({ next: e.target.value })} /></label>}
         {!open && f.next && <p className="asked">{f.next}</p>}
         {item && start.status !== 'Done' && f.status !== 'Done' && <SendOff id={item.id} ready={!!f.title.trim()} onSend={send} />}
@@ -72,7 +72,8 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
         <label className="line"><span>Time</span><TimeField value={f.time} onChange={time => set({ time, ...(time && !isDate(f.day) ? { day: p.today } : {}) })} /></label>
         {(f.status !== 'Done' || !!f.minutes) && <label className="line"><span>{item?.guessed && f.minutes === start.minutes ? 'Length (estimated)' : 'Length'}</span><LengthSelect value={f.minutes} onChange={minutes => set({ minutes })} /></label>}
         {f.status === 'Done' && <><label className="line"><span>{item?.tookGuess && !mine ? 'Time taken (estimated)' : 'Time taken'}</span><TookField value={f.took} onChange={took => { set({ took }); setMine(true) }} /></label>
-        <div className="line"><span>Finished</span><DoneButton value={f.done} onChange={done => set({ done })} /></div></>}
+        <div className="line"><span>Finished</span><DoneButton value={f.done} onChange={done => set({ done })} /></div>
+        <label className="line"><span>Ended at</span><TimeField label="Ended at" placeholder="Not set" value={f.ended} onChange={ended => set({ ended })} /></label></>}
         <div className="line"><span>Deadline</span><DueButton value={f.due} onChange={due => set({ due })} /></div>
         {!open && <label className="line"><span>Repeats</span><select value={f.repeat} onChange={e => set({ repeat: e.target.value as Repeat, ...(e.target.value && !isDate(f.day) ? { day: p.today } : {}) })}><option value="">Never</option>{Object.entries(EVERY).map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select></label>}
         </div>

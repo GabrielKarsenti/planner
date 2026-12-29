@@ -3,9 +3,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { toast } from 'sonner'
 import { cardsIn, columnOf, placeBetween, statusFor, type Column } from './lib/board'
 import { AHEAD, dayInfo, late, readEvents, suggest, type DayInfo, type Hint, type List } from './lib/busy'
-import { clock, dayLabel, fromMin, iso, isDate, monthAfter, plus, short } from './lib/dates'
+import { clock, dayLabel, fromMin, iso, isDate, monthAfter, plus, short, toMin } from './lib/dates'
 import { busyWith, MOST, WHO } from './lib/sent'
-import { type Area, type Draft, type Ev, type Item, type Op, type Reply, shortName, type State, type Tab } from './lib/types'
+import { type Area, type Draft, type Ev, type Item, type Op, type Reply, type Round, shortName, type State, type Tab } from './lib/types'
 import { HowLong } from './ui/Took'
 
 /** The planner's pages, one for each top folder in Obsidian. */
@@ -127,19 +127,19 @@ function usePlannerState() {
   const school = useCallback(async (site: 'canvas' | 'gradescope', what: 'sign in' | 'check' | 'stop') => { try { await api('/api/school', { site, do: what }); await load() } catch (e) { toast.error((e as Error).message) } }, [load])
 
   /** Shows the change at once, saves it to the notes, then reads the notes back. */
-  const change = useCallback(async (ops: Op[], said: string, ask?: Item): Promise<string[] | null> => {
+  const change = useCallback(async (ops: Op[], said: string, ask?: (id: string) => ReactNode): Promise<string[] | null> => {
     busy.current++
     setState(s => s && { ...s, items: s.items.flatMap(i => {
       const op = ops.find(o => 'id' in o && o.id === i.id)
       if (!op) return [i]
       if (op.op === 'delete') return []
-      if (op.op === 'finish') return [i.repeat ? i : { ...i, status: 'Done', done: iso(new Date()) }]
+      if (op.op === 'finish') { const at = { done: op.done ?? iso(new Date()), ended: op.ended ?? '' }; return [i.repeat ? { ...i, log: [{ ...at, took: i.minutes ?? 30 }, ...(i.log ?? [])] } : { ...i, status: 'Done', ...at }] }
+      if (op.op === 'session') return [{ ...i, log: i.log?.map(r => (r.done === op.was.done && r.ended === op.was.ended ? { done: op.done ?? r.done, ended: op.ended ?? r.ended, took: op.took ?? r.took } : r)) }]
       return op.op === 'update' ? [{ ...i, ...op.changes, ...('minutes' in op.changes ? { guessed: false } : {}), ...('took' in op.changes ? { tookGuess: false } : {}), ...(op.changes.status === 'Done' && !op.changes.done ? { done: iso(new Date()) } : {}) } as Item] : [i]
     }) })
     try {
       const r = await api<{ undo: string; ids: string[] }>('/api/change', { ops })
-      const took = (minutes: number) => change([{ op: 'update', id: r.ids[0], changes: { took: minutes } }], `“${shortName(ask!)}” took ${short(minutes)}`)
-      toast(said, { id: 'said', duration: ask ? 15000 : 6000, description: ask && <HowLong plan={ask.minutes ?? 60} onPick={took} />, action: { label: 'Undo', onClick: () => api('/api/undo', { token: r.undo }).then(load, e => toast.error(e.message)) } })
+      toast(said, { id: 'said', duration: ask ? 15000 : 6000, description: ask?.(r.ids[0]), action: { label: 'Undo', onClick: () => api('/api/undo', { token: r.undo }).then(load, e => toast.error(e.message)) } })
       return r.ids
     } catch (e) { toast.error((e as Error).message); return null } finally { busy.current--; load() }
   }, [load])
@@ -183,7 +183,22 @@ function usePlannerState() {
     return { events, hints, info: (d: string) => { if (!cache.has(d)) cache.set(d, dayInfo(d, state.items, events, state.settings, d === today ? now : undefined, hints)); return cache.get(d)! } }
   }, [state, today, now])
 
-  const finish = useCallback((i: Item) => change([{ op: 'finish', id: i.id }], i.repeat ? `Done. “${shortName(i)}” moved to its next day` : `Finished “${shortName(i)}”`, i.repeat || i.took ? undefined : i), [change])
+  /** When it ended and how long it took. The end is the click on Done until he says otherwise. */
+  const correct = useCallback((i: Item, was: Round, id = i.id): ReactNode => {
+    const fix = (c: Partial<Round>) => {
+      const now = { ...was, ...c }
+      change([i.repeat ? { op: 'session', id, was, ...c } : { op: 'update', id, changes: c }], c.took ? `“${shortName(i)}” took ${short(c.took)}` : `“${shortName(i)}” ended at ${clock(now.ended)}`, c.took ? undefined : to => correct(i, now, to))
+    }
+    // an end that's still to come today was yesterday's
+    return <HowLong key={was.ended} plan={i.took ? null : i.minutes ?? 60} ended={was.ended} onPick={took => fix({ took })} onEnded={ended => { const d = new Date(); fix({ ended, ...(was.done === iso(d) && toMin(ended) > d.getHours() * 60 + d.getMinutes() ? { done: plus(was.done, -1) } : {}) }) }} />
+  }, [change])
+  /** Done means it ended just now. The time goes into its note. */
+  const finish = useCallback((i: Item) => {
+    const d = new Date(), at = { done: iso(d), ended: fromMin(d.getHours() * 60 + d.getMinutes()) }
+    return change([{ op: 'finish', id: i.id, ...at }], i.repeat ? `Done. “${shortName(i)}” moved to its next day` : `Finished “${shortName(i)}”`, id => correct(i, { ...at, took: i.took ?? i.minutes ?? 30 }, id))
+  }, [change, correct])
+  /** Asks again about an earlier round of a repeating plan. */
+  const fixRound = useCallback((i: Item, r: Round) => { toast(`“${shortName(i)}” took ${short(r.took)}`, { id: 'said', duration: 15000, description: correct(i, r), action: undefined }) }, [correct])
   const move = useCallback((i: Item, to: string, time?: string) => {
     const changes: Record<string, unknown> = {}
     if (to !== i.day) changes.day = to
@@ -229,7 +244,7 @@ function usePlannerState() {
   const sort = useCallback((text: string) => api<{ by: 'model' | 'rules'; items: { words: string; area: string; minutes: number }[] }>('/api/sort', { text }), [])
 
   if (!state || !derived) return { ready: false as const, lost, load }
-  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, span, setSpan, step, today, now, editing, edit: setEditing, writing, setWriting, spoken, setSpoken, voice, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, move, shelve, keep, undoMoves, hints: derived.hints, send, sendAll, picked, setPicked, pick, tap, menu, openMenu, menuFor, reply, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
+  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, span, setSpan, step, today, now, editing, edit: setEditing, writing, setWriting, spoken, setSpoken, voice, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, fixRound, move, shelve, keep, undoMoves, hints: derived.hints, send, sendAll, picked, setPicked, pick, tap, menu, openMenu, menuFor, reply, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
 }
 export type Planner = Extract<ReturnType<typeof usePlannerState>, { ready: true }>
 const Ctx = createContext<Planner | null>(null)

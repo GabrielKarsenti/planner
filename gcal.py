@@ -158,11 +158,13 @@ class Google:
     # ----- what the page needs -----
     def others(self, events, items):
         """The calendar without the events that are already on the page as plans."""
-        days = {i["id"]: i["day"] for i in items}
-        ours = {x: (old["repeat"], days.get(key, "")) for key, old in self.map.items() for x in (old["id"], old.get("ext")) if x}
+        days = {i["id"]: i["day"] for i in items}; logged = {i["id"]: {r["done"] for r in i.get("log") or []} for i in items}
+        ours = {x: (old["repeat"], days.get(key, ""), logged.get(key, ())) for key, old in self.map.items() for x in (old["id"], old.get("ext")) if x}
         def mine(e):
             got = ours.get(e["id"].split("/")[0]) or ours.get(e.get("ext"))
-            return bool(got) and (not got[0] or datetime.fromisoformat(e["start"].replace("Z", "+00:00")).astimezone().date().isoformat() >= got[1])  # earlier times of a repeating plan are history
+            if not got or not got[0]: return bool(got)
+            day = datetime.fromisoformat(e["start"].replace("Z", "+00:00")).astimezone().date().isoformat()
+            return day >= got[1] or day in got[2]  # earlier times of a repeating plan are history, unless its note says when he really did it
         return [e for e in events if not mine(e)]
 
     def state(self):

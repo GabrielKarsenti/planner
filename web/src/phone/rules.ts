@@ -1,6 +1,6 @@
 /** The planner's own rules, for the iPhone app and its widgets. Built into iPhone/Both/rules.js by `npm run phone`, so the phone suggests the same times as the Mac. */
 import { format } from 'date-fns'
-import { AHEAD, allDayEvents, dayInfo, hoursFor, inOrder, late, listOf, planned, readEvents, suggest, type DayInfo } from '../lib/busy'
+import { AHEAD, allDayEvents, dayInfo, hoursFor, isOver, inOrder, late, listOf, planned, readEvents, suggest, type DayInfo } from '../lib/busy'
 import { hueOf } from '../lib/color'
 import { at, clock, dayLabel, dueLabel, fromMin, gap, isDate, iso, plus, short } from '../lib/dates'
 import { shortName, under, type Item, type State } from '../lib/types'
@@ -95,7 +95,7 @@ export function reader(s: State) {
       const day = plus(today, n), d = look(day)
       const blocks = d.blocks.filter(b => !b.ev?.declined).map((b): Row => {
         const x = { key: `${b.id}|${day}`, from: secs(day, b.from), to: secs(day, b.to), clock: clock(fromMin(b.from)), span: short(b.to - b.from), again: !!b.again, lane: b.lane, lanes: b.lanes, range: range(b.from, b.to), quiet: !!b.ev && !b.ev.busy }
-        if (b.item) return row(b.item, today, { ...x, kind: b.item.status === 'Done' ? 'done' : b.kind === 'plan' ? 'plan' : 'hint', day, dayName: dayLabel(day, today), time: fromMin(b.from) })
+        if (b.item) return row(b.item, today, { ...x, kind: isOver(b) ? 'done' : b.kind === 'plan' ? 'plan' : 'hint', day, dayName: dayLabel(day, today), time: fromMin(b.from) })
         return { ...x, id: '', kind: 'event', title: b.title, under: '', group: b.hue, color: color(b.hue), day, dayName: dayLabel(day, today), time: fromMin(b.from), due: '', dueName: '', late: false, minutes: b.to - b.from, repeats: '', accepted: true, status: '', open: false, notes: '', place: b.ev!.place ?? '', wasDay: '', wasTime: '', waiting: false }
       })
       const timed = blocks.filter(r => r.kind !== 'done'), total = Math.max(d.total, d.used, 1)

@@ -1,6 +1,6 @@
 import { eventHue, hueOf } from './color'
 import { at, dayLabel, gap, isDate, iso, plus, toMin } from './dates'
-import type { Area, Ev, Item, Names, Settings, State } from './types'
+import type { Area, Ev, Item, Names, Round, Settings, State } from './types'
 
 const NOT_MINE = /avail\w*b\w*ty|avalab|holiday|birthday|motorsport/i
 /** Until you choose otherwise: holidays, birthdays and other people's availability don't make a day busy. */
@@ -35,7 +35,11 @@ export const nextUp = (d: DayInfo, now: number) => d.blocks.filter(b => b.to > n
 
 export const lengthOf = (i: { minutes: number | null }) => i.minutes ?? 30
 export interface Span { from: number; to: number }
-export interface Block extends Span { id: string; title: string; kind: 'event' | 'plan' | 'hint'; hue: string; lane: number; lanes: number; item?: Item; ev?: Ev; /** A later day of a repeating plan. */ again?: boolean }
+export interface Block extends Span { id: string; title: string; kind: 'event' | 'plan' | 'hint'; hue: string; lane: number; lanes: number; item?: Item; ev?: Ev; /** A later day of a repeating plan. */ again?: boolean; /** An earlier round of a repeating plan. Its item is already on the next one. */ round?: Round }
+/** Finished, so it takes no time from the day any more. */
+export const isOver = (b: Block) => !!b.round || b.item?.status === 'Done'
+/** What's finished sits where it ended, going back as long as it took. */
+const ending = (ended: string, took: number): Span => ({ from: Math.max(0, toMin(ended) - took), to: Math.max(toMin(ended), 5) })
 /** A time the planner suggests for a task that has none. Nothing is saved until you keep it. */
 export interface Hint { item: Item; day: string; from: number; again: boolean }
 export interface Hints { /** The last day the planner plans. */ last: string; on: Map<string, Hint[]>; has: (i: Item, day: string) => boolean }
@@ -82,9 +86,14 @@ export function dayInfo(day: string, items: Item[], events: Ev[], s: Settings, n
   const todays = events.filter(e => e.start.getTime() < next && e.end.getTime() > zero)
   const min = (d: Date) => { const t = d.getTime(); return t <= zero ? 0 : t >= next ? 1440 : d.getHours() * 60 + d.getMinutes() }
   const blocks: Block[] = todays.filter(e => !e.allDay).map(e => ({ id: e.id, title: e.title, kind: 'event', hue: e.hue, from: min(e.start), to: Math.max(min(e.end), min(e.start) + 10), lane: 0, lanes: 1, ev: e }))
-  for (const i of [...items.filter(i => i.day === day), ...again]) if (i.time) blocks.push({ id: i.id, ...(i.day === day ? {} : { again: true }), title: i.title, kind: i.accepted || i.status === 'Done' ? 'plan' : 'hint', hue: hueOf(i), from: toMin(i.time), to: Math.min(1440, toMin(i.time) + lengthOf(i)), lane: 0, lanes: 1, item: i })
+  const ended = (i: Item) => i.status === 'Done' && !!i.ended && isDate(i.done)
+  for (const i of items) {
+    if (ended(i) && i.done === day) blocks.push({ id: i.id, title: i.title, kind: 'plan', hue: hueOf(i), ...ending(i.ended!, i.took ?? lengthOf(i)), lane: 0, lanes: 1, item: i })
+    for (const r of i.log ?? []) if (r.done === day) blocks.push({ id: `${i.id}|${r.ended}`, title: i.title, kind: 'plan', hue: hueOf(i), ...ending(r.ended, r.took), lane: 0, lanes: 1, item: i, round: r })
+  }
+  for (const i of [...items.filter(i => i.day === day && !ended(i)), ...again]) if (i.time) blocks.push({ id: i.id, ...(i.day === day ? {} : { again: true }), title: i.title, kind: i.accepted || i.status === 'Done' ? 'plan' : 'hint', hue: hueOf(i), from: toMin(i.time), to: Math.min(1440, toMin(i.time) + lengthOf(i)), lane: 0, lanes: 1, item: i })
   const start = Math.min(z, Math.max(a, now ?? a))
-  const spans = join(blocks.filter(b => (b.item ? b.item.status !== 'Done' : b.ev!.busy)).map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from))
+  const spans = join(blocks.filter(b => (b.item ? !isOver(b) : b.ev!.busy)).map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from))
   const clip = (b: Block[]) => join(b.map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from)), meets = clip(blocks.filter(b => b.ev?.busy)).reduce((n, b) => n + b.to - b.from, 0)
   const here = hints?.on.get(day) ?? [], loose = hints && day > hints.last ? [] : [...mine, ...again].filter(i => !i.time && !hints?.has(i, day))
   const total = z - start, used = [...loose, ...here.map(h => h.item)].reduce((n, i) => n + lengthOf(i), 0) + spans.reduce((n, b) => n + b.to - b.from, 0)
@@ -116,7 +125,7 @@ export function suggest(items: Item[], events: Ev[], s: Settings, today: string,
     waiting = [...waiting.filter(w => n - w.since <= 7), ...open.filter(i => target(i) === day).map(item => ({ item, since: n }))]
     const again = open.filter(i => target(i) !== day && comesRound(i, day))
     if (!waiting.length && !again.length) continue
-    const taken: Span[] = dayInfo(day, items, events, s).blocks.filter(b => (b.item ? b.item.status !== 'Done' : b.ev!.busy)).map(b => ({ from: b.from, to: b.to }))
+    const taken: Span[] = dayInfo(day, items, events, s).blocks.filter(b => (b.item ? !isOver(b) : b.ev!.busy)).map(b => ({ from: b.from, to: b.to }))
     const room = (from: number, need: number) => {
       for (const t of join(taken)) { if (from + need <= t.from) break; if (t.to > from) from = Math.ceil(t.to / 15) * 15 }
       return from + need <= z ? from : -1
@@ -184,4 +193,19 @@ export function allDayEvents(day: string, info: DayInfo, first: string, today: s
     if (last === from) return [{ name: e.title, ev: e }]
     return day === from || day === first || (weekly && at(day).getDay() === 1) ? [{ name: last === day ? e.title : `${e.title}, until ${dayLabel(last, today).replace(/^(Today|Tomorrow)$/, x => x.toLowerCase())}`, ev: e }] : []
   })
+}
+
+/** A day's list, in the order things start. */
+export const inTime = (blocks: Block[]) => [...blocks].sort((a, b) => a.from - b.from || a.to - b.to)
+/**
+ * The time a task gets when it's dropped between two others in a day's list: right after the one above, or right before the one below
+ * when nothing is above. It always stays between them, even without enough room. Suggestions make way, so they never hold it back.
+ */
+export function between(above: Span | null, below: (Span & { loose?: boolean }) | null, length: number, dayStart: number, now?: number): number {
+  const up = (m: number, by = 15) => Math.ceil(m / by) * by, last = 1440 - 15, low = above ? above.from + 1 : 0, high = below ? below.from - 1 : last
+  let at = above ? up(above.to) : below ? (below.loose ? below.from : below.from - length) : Math.max(dayStart, now === undefined ? 0 : up(now))
+  if (now !== undefined && at < now && (!below || up(now) < below.from)) at = up(now) // nothing new starts in the past
+  if (below?.loose) return Math.min(Math.max(at, low), last)
+  if (at > high && above && below) at = above.to <= high ? above.to : up((above.from + below.from) / 2, 5)
+  return Math.max(0, Math.min(Math.max(at, low), Math.max(low, high), last))
 }

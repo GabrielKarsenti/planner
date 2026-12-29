@@ -11,7 +11,7 @@ from pathlib import Path
 
 PORT = 8017
 WHO = "Tailscale-User-Login"
-ITEM = ("id", "kind", "title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "next", "done", "accepted", "matters", "tab")
+ITEM = ("id", "kind", "title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "next", "done", "ended", "took", "log", "accepted", "matters", "tab")
 EVENT = ("id", "title", "start", "end", "allDay", "calendar", "free", "declined", "place", "ext")
 AHEAD, NOTES, KEPT = 15, 3000, 300
 RULES = Path(__file__).resolve().parent / "iPhone" / "App" / "rules.js"

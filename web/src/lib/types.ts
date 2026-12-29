@@ -1,6 +1,7 @@
-export const AREAS = ['Classes', 'Internships', 'Tutoring', 'Projects', 'Personal'] as const
+export const AREAS = ['Classes', 'Internships', 'Tutoring', 'Projects', 'Lifestyle', 'Personal'] as const
 export type Area = (typeof AREAS)[number]
-export type Repeat = '' | 'Daily' | 'Weekdays' | 'Weekly' | 'Monthly'
+export type Repeat = '' | 'Daily' | 'Every 3 days' | 'Weekdays' | 'Weekly' | 'Monthly'
+export const EVERY: Record<Exclude<Repeat, ''>, string> = { Daily: 'Every day', 'Every 3 days': 'Every 3 days', Weekdays: 'Every weekday', Weekly: 'Every week', Monthly: 'Every month' }
 
 export interface Item {
   id: string; kind: 'plan' | 'open'; title: string; status: string; area: Area; project: string
@@ -13,18 +14,23 @@ export interface Item {
   /** The project tab it sits under. Empty for class work, which has its own page. */
   tab: string
 }
-export interface Tab { name: string; group: 'software' | 'engineering' | 'rest' | 'school'; area: Area; project: string }
+export interface Tab { name: string; group: 'software' | 'engineering' | 'professional' | 'tutoring' | 'new' | 'lifestyle' | 'rest' | 'school'; area: Area; project: string }
 /** One chat in a section of Claude's sidebar. `asks` means Claude stopped to ask something. */
 export interface Chat { id: string; title: string; tab: string; link: string; last: number; asks: boolean; note: string }
 export interface Site { on: boolean; doing: string; checked: string; problem: string }
-export interface RawEvent { id: string; title: string; start: string; end: string; allDay: boolean; calendar: string; free: boolean; declined: boolean; place: string }
-export interface Cal { id: string; title: string; source: string; extra: boolean; color: string }
-export interface Names { courses: string[]; projects: string[]; students: string[] }
-export interface Settings { dayStart: number; dayEnd: number; calendars: Record<string, { show: boolean; busy: boolean }> }
-export interface State { items: Item[]; calendar: { status: 'ok' | 'denied' | 'missing'; copied?: string; calendars: Cal[]; events: RawEvent[] }; settings: Settings; names: Names; vault: string; tabs: Tab[]; chats: Chat[]; order: Record<string, string[]>; school: { canvas: Site; gradescope: Site } }
-export interface Ev { id: string; title: string; start: Date; end: Date; allDay: boolean; busy: boolean; area: Area; place: string; calendar: string }
+export interface RawEvent { id: string; title: string; start: string; end: string; allDay: boolean; calendar: string; free: boolean; declined: boolean; place: string; /** He may change it. */ can?: boolean; repeats?: boolean; guests?: number }
+export interface Cal { id: string; title: string; source: string; extra: boolean; color: string; writable?: boolean }
+export interface Names { courses: string[]; projects: string[]; students: string[]; past?: string[]; lifestyle?: string[] }
+export interface Settings { dayStart: number; dayEnd: number; calendars: Record<string, { show: boolean; busy: boolean }>; /** The calendar plans are copied to: empty for the main Google one, or 'off'. */ google?: string }
+export interface State { items: Item[]; calendar: { status: 'ok' | 'denied' | 'missing'; copied?: string; calendars: Cal[]; events: RawEvent[] }; settings: Settings; names: Names; vault: string; tabs: Tab[]; chats: Chat[]; order: Record<string, string[]>; school: { canvas: Site; gradescope: Site }; google?: { calendar: string; problem: string } }
+export interface Ev { id: string; title: string; start: Date; end: Date; allDay: boolean; busy: boolean; area: Area; place: string; calendar: string; can?: boolean; repeats?: boolean; guests?: number; /** The calendar's own id. */ home?: string }
 export interface Draft { title: string; area: Area; project: string; day: string; time: string; minutes: number | null; due: string; repeat: Repeat; notes: string; picked: boolean }
 export type Op = { op: 'create'; fields: Record<string, unknown> } | { op: 'update'; id: string; changes: Record<string, unknown>; notesWere?: string } | { op: 'finish' | 'delete'; id: string }
 
-/** Open Work notes are named "Project - What it is". The project is shown beside the name, so the short name leaves it out. */
-export const shortName = (i: { kind?: string; title: string }) => (i.kind === 'open' ? i.title.replace(/^[^-]{2,30} - (?=\S)/, '') : i.title)
+/** Open Work notes are named "Project - What it is". The project is shown beside the name, so the topic leaves it out. */
+export const topic = (i: { title: string }) => i.title.replace(/^[^-]{2,30} - (?=\S)/, '')
+type Named = { kind?: string; title: string; next?: string; status?: string }
+/** What a card is called. An open Open Work note goes by what there is to do, and by its topic once that's done. */
+export const shortName = (i: Named) => (i.kind !== 'open' ? i.title : i.next && i.status !== 'Done' ? i.next.replace(/\.$/, '') : topic(i))
+/** The smaller line under the name: the note's topic, or the question a chat asked. */
+export const under = (i: Named) => (i.status === 'Done' || !i.next ? '' : i.kind === 'open' ? topic(i) : i.next)

@@ -1,17 +1,20 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { cardsIn, columnOf, placeBetween, statusFor, type Column } from './lib/board'
-import { dayInfo, late, readEvents, type DayInfo } from './lib/busy'
-import { dayLabel, iso, isDate, short } from './lib/dates'
-import { chatPlace } from './lib/chats'
-import { type Chat, type Draft, type Ev, type Item, type Op, shortName, type State } from './lib/types'
+import { dayInfo, late, readEvents, suggest, type DayInfo, type Hint } from './lib/busy'
+import { clock, dayLabel, fromMin, iso, isDate, plus, short } from './lib/dates'
+import { type Area, type Draft, type Ev, type Item, type Op, shortName, type State, type Tab } from './lib/types'
 import { HowLong } from './ui/Took'
 
-export type View = 'week' | 'assignments' | 'software' | 'engineering' | 'other' | 'write'
+/** The planner's pages, one for each top folder in Obsidian. */
+export type View = 'week' | 'assignments' | 'software' | 'engineering' | 'professional' | 'tutoring' | 'new' | 'lifestyle' | 'other'
 export type Mode = 'board' | 'calendar'
-const VIEWS: View[] = ['week', 'assignments', 'software', 'engineering', 'other', 'write']
+const VIEWS: View[] = ['week', 'assignments', 'software', 'engineering', 'professional', 'tutoring', 'new', 'lifestyle', 'other']
+export const GROUP: Record<Exclude<View, 'week'>, Tab['group']> = { assignments: 'school', software: 'software', engineering: 'engineering', professional: 'professional', tutoring: 'tutoring', new: 'new', lifestyle: 'lifestyle', other: 'rest' }
 const viewNow = (): View => { const h = location.hash.slice(1) as View; return VIEWS.includes(h) ? h : 'week' }
-export type Editing = { item: Item } | { fresh: Partial<Draft> } | null
+/** New times are local, such as "2026-12-29T17:00". */
+export interface EventChange { title?: string; place?: string; start?: string; end?: string; allDay?: boolean }
+export type Editing = { event: Ev; change?: EventChange } | { item: Item } | { fresh: Partial<Draft> } | null
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
   let r: Response
@@ -19,6 +22,18 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new Error(j.error ?? 'That didn’t save. Try again.')
   return j
+}
+
+const stamp = (d: Date) => `${iso(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+/** An event's times the way the server takes them. An all-day one ends on its last day. */
+export const eventTimes = (e: Pick<Ev, 'start' | 'end' | 'allDay'>) => (e.allDay ? { start: `${iso(e.start)}T00:00`, end: `${iso(new Date(Math.max(+e.start, +e.end - 1000)))}T00:00`, allDay: true } : { start: stamp(e.start), end: stamp(e.end), allDay: false })
+
+/** The class or project that's open, so new plans can go straight there. */
+function openTab(view: View, picked: string, s: State): { name: string; area: Area; project: string } | undefined {
+  if (view === 'week') return
+  if (view === 'assignments') return { name: picked || 'School', area: 'Classes', project: picked }
+  const tabs = s.tabs.filter(t => t.group === GROUP[view])
+  return tabs.length === 1 ? tabs[0] : tabs.find(t => t.name === picked)
 }
 
 function usePlannerState() {
@@ -29,6 +44,7 @@ function usePlannerState() {
   const [tabs, setTabs] = useState<Record<string, string>>(() => Object.fromEntries(VIEWS.map(v => [v, localStorage[`${v}Tab`] ?? ''])))
   const [day, setDay] = useState(() => iso(new Date()))
   const [editing, setEditing] = useState<Editing>(null)
+  const [writing, setWriting] = useState(() => location.hash === '#write')
   const [clockNow, setNow] = useState(() => new Date())
   const busy = useRef(0)
   const today = iso(clockNow), now = clockNow.getHours() * 60 + clockNow.getMinutes()
@@ -44,7 +60,8 @@ function usePlannerState() {
     addEventListener('focus', back)
     return () => { clearInterval(quick); removeEventListener('focus', back) }
   }, [load])
-  useEffect(() => { const back = () => setView(viewNow()); addEventListener('popstate', back); return () => removeEventListener('popstate', back) }, [])
+  useEffect(() => { const back = () => { if (location.hash === '#write') { setWriting(true); history.replaceState(null, '', `#${now_.current}`) } else setView(viewNow()) }; addEventListener('popstate', back); return () => removeEventListener('popstate', back) }, [])
+  const now_ = useRef(view); now_.current = view
   const go = useCallback((v: View, d?: string) => { if (location.hash !== `#${v}`) history.pushState(null, '', `#${v}`); setView(v); if (d) setDay(d); document.querySelector('.page')?.scrollTo({ top: 0 }) }, [])
 
   const setMode = useCallback((v: View, m: Mode) => { localStorage[`${v}As`] = m; setModes(old => ({ ...old, [v]: m })) }, [])
@@ -73,10 +90,31 @@ function usePlannerState() {
     } catch (e) { toast.error((e as Error).message); return null } finally { busy.current--; load() }
   }, [load])
 
+  /** Changes an event in the calendar itself. The Mac passes it on to Google. */
+  const changeEvent = useCallback(async (ev: Ev, c: EventChange | null, said: string): Promise<boolean> => {
+    busy.current++
+    setState(s => s && { ...s, calendar: { ...s.calendar, events: s.calendar.events.flatMap(e => (e.id !== ev.id ? [e] : c ? [{ ...e, ...c, ...(c.start && { start: new Date(c.start).toISOString(), end: c.allDay ? new Date(`${plus(c.end!.slice(0, 10), 1)}T00:00`).toISOString() : new Date(c.end!).toISOString() }) } as typeof e] : [])) } })
+    try {
+      const r = await api<{ event?: string }>('/api/event', c ? { do: 'update', id: ev.id, ...c } : { do: 'delete', id: ev.id }), was = { title: ev.title, place: ev.place, ...eventTimes(ev) }
+      const undo = c ? { do: 'update', id: r.event, ...was } : { do: 'create', calendar: ev.home, free: !ev.busy, ...was }
+      toast(said, { id: 'said', action: ev.guests ? undefined : { label: 'Undo', onClick: () => api('/api/event', undo).then(load, e => toast.error(e.message)) } })
+      return true
+    } catch (e) { toast.error((e as Error).message); return false } finally { busy.current--; load() }
+  }, [load])
+  /** Drops an event on another day or time. One with guests is shown first, because Google tells them. */
+  const moveEvent = useCallback((ev: Ev, day: string, minute?: number) => {
+    const length = +ev.end - +ev.start, from = new Date(`${day}T00:00`)
+    if (minute !== undefined) from.setHours(0, minute); else from.setHours(ev.start.getHours(), ev.start.getMinutes())
+    const c = eventTimes({ ...ev, start: from, end: new Date(+from + length) })
+    if (c.start === eventTimes(ev).start) return
+    if (ev.guests) setEditing({ event: ev, change: c })
+    else changeEvent(ev, c, `Moved “${ev.title}” in your calendar`)
+  }, [changeEvent])
+
   const derived = useMemo(() => {
     if (!state) return null
-    const events = readEvents(state), cache = new Map<string, DayInfo>()
-    return { events, info: (d: string) => { if (!cache.has(d)) cache.set(d, dayInfo(d, state.items, events, state.settings, d === today ? now : undefined)); return cache.get(d)! } }
+    const events = readEvents(state), cache = new Map<string, DayInfo>(), hints = suggest(state.items, events, state.settings, today, now)
+    return { events, hints, info: (d: string) => { if (!cache.has(d)) cache.set(d, dayInfo(d, state.items, events, state.settings, d === today ? now : undefined, hints)); return cache.get(d)! } }
   }, [state, today, now])
 
   const finish = useCallback((i: Item) => change([{ op: 'finish', id: i.id }], i.repeat ? `Done. “${shortName(i)}” moved to its next day` : `Finished “${shortName(i)}”`, i.repeat || i.took ? undefined : i), [change])
@@ -88,6 +126,12 @@ function usePlannerState() {
     if (!Object.keys(changes).length) return
     const when = to ? dayLabel(to, iso(new Date())) : ''
     change([{ op: 'update', id: i.id, changes }], when ? `Moved “${shortName(i)}” to ${/^(Today|Tomorrow|Yesterday|This week)$/.test(when) ? when.toLowerCase() : when}` : `“${shortName(i)}” has no day now`)
+  }, [change])
+  /** Turns suggested times into real ones. A repeating plan keeps its day, and every round gets the time. */
+  const keep = useCallback((hs: Hint[]) => {
+    const once = hs.filter((h, n) => hs.findIndex(x => x.item.id === h.item.id) === n), [h] = once
+    if (!h) return
+    change(once.map(h => ({ op: 'update', id: h.item.id, changes: { time: fromMin(h.from), ...(!h.again && h.day !== h.item.day && { day: h.day }) } })), once.length > 1 ? `Set times for ${once.length} tasks` : `“${shortName(h.item)}” is set for ${clock(fromMin(h.from))}`)
   }, [change])
   /** Puts a card between two others on a board, changing its status if the column is new. */
   const place = useCallback((i: Item, to: Column, before?: string, after?: string) => {
@@ -102,17 +146,11 @@ function usePlannerState() {
     if (to === 'Done') finish(i)
     else change([{ op: 'update', id: i.id, changes: { status: statusFor(i, to) } }], `Moved “${shortName(i)}” to ${to}`)
   }, [state, change, finish, load])
-  /** Makes a card from a Claude chat, in a column or at a time on the calendar. The card keeps the link. */
-  const adopt = useCallback(async (c: Chat, at: { status?: Column; day?: string; time?: string }, before?: string, after?: string) => {
-    const s = state!, ids = await change([{ op: 'create', fields: { title: c.title, chat: c.link, ...chatPlace(c, s), ...at } }], `Added “${c.title}”`), to = at.status
-    if (!ids?.[0] || !to || to === 'Done' || (!before && !after)) return
-    try { await api('/api/order', { column: to, ids: placeBetween(cardsIn(s.items, to, s.order).map(i => i.id), ids[0], before, after) }); load() } catch (e) { toast.error((e as Error).message) }
-  }, [state, change, load])
   const saveSettings = useCallback(async (b: unknown) => { try { await api('/api/settings', b); await load() } catch (e) { toast.error((e as Error).message) } }, [load])
   const sort = useCallback((text: string) => api<{ by: 'model' | 'rules'; items: { words: string; area: string; minutes: number }[] }>('/api/sort', { text }), [])
 
   if (!state || !derived) return { ready: false as const, lost, load }
-  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, adopt, day, setDay, today, now, editing, edit: setEditing, change, finish, move, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
+  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, today, now, editing, edit: setEditing, writing, setWriting, here: openTab(view, tabs[view], state), changeEvent, moveEvent, change, finish, move, keep, hints: derived.hints, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
 }
 export type Planner = Extract<ReturnType<typeof usePlannerState>, { ready: true }>
 const Ctx = createContext<Planner | null>(null)

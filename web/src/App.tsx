@@ -3,12 +3,12 @@ import { useEffect, useRef, useState, type ContextType } from 'react'
 import { Toaster } from 'sonner'
 import { fromMin, plus } from './lib/dates'
 import type { Column } from './lib/board'
-import { chatPlace } from './lib/chats'
-import { shortName, type Chat, type Item } from './lib/types'
+import { shortName, type Ev, type Item } from './lib/types'
 import { PlannerProvider, usePlanner } from './store'
 import { SlotContext } from './ui/Board'
 import { EditSheet } from './ui/Edit'
-import { Composer } from './ui/Composer'
+import { WritePlans } from './ui/Composer'
+import { EventSheet } from './ui/Event'
 import { BoardsPage, WeekPage } from './ui/Pages'
 import { AimContext } from './ui/Timeline'
 import { Top } from './ui/Top'
@@ -20,7 +20,7 @@ const over: CollisionDetection = a => {
   return pointerWithin(a).filter(h => inGrid === String(h.id).startsWith('time|') || String(h.id).startsWith('off|'))
 }
 
-interface Dragged { item?: Item; chat?: Chat; onCalendar?: boolean }
+interface Dragged { item?: Item; ev?: Ev; onCalendar?: boolean }
 export const App = () => <PlannerProvider><Shell /></PlannerProvider>
 
 function Shell() {
@@ -34,7 +34,7 @@ function Shell() {
     const track = (e: PointerEvent) => { pointer.current = e.clientY }
     const key = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest('input,textarea,select,[role=dialog]') || e.metaKey || e.ctrlKey || e.altKey) return
-      if (e.key === '/') { e.preventDefault(); p.go('write') }
+      if (e.key === '/') { e.preventDefault(); p.setWriting(true) }
       if (e.key === 'a') { const add = document.querySelector<HTMLElement>('.page .add'); if (add) { e.preventDefault(); add.click() } }
       if (e.shiftKey && e.key === ' ') { e.preventDefault(); p.setDay(p.today) }
       if (e.shiftKey && document.querySelector('.timeline') && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); p.setDay(plus(p.day, e.key === 'ArrowLeft' ? -7 : 7)) }
@@ -66,19 +66,18 @@ function Shell() {
     ? { ...transform, x: transform.x + (activatorEvent as PointerEvent).clientX - draggingNodeRect.left + 10, y: transform.y + (activatorEvent as PointerEvent).clientY - draggingNodeRect.top + 10 } : transform)
   return (
     <DndContext sensors={sensors} collisionDetection={over}
-      onDragStart={e => { const { item, chat } = (e.active.data.current ?? {}) as Dragged; setHeld(item ? { title: shortName(item), area: item.area, minutes: item.minutes } : chat ? { title: chat.title, area: chatPlace(chat, p.state).area, minutes: null } : null) }} onDragCancel={() => { setHeld(null); setAim(null); setSlot(null) }}
+      onDragStart={e => { const { item, ev } = (e.active.data.current ?? {}) as Dragged; setHeld(ev ? { title: ev.title, area: ev.area, minutes: Math.round((+ev.end - +ev.start) / 60000) } : item ? { title: shortName(item), area: item.area, minutes: item.minutes } : null) }} onDragCancel={() => { setHeld(null); setAim(null); setSlot(null) }}
       onDragMove={e => { const s = spot(e); setAim(old => (old?.day === s?.day && old?.minute === s?.minute ? old : s))
-        const { item, chat } = (e.active.data.current ?? {}) as Dragged, id = item?.id ?? chat?.id, l = id ? landing(e, id) : null
+        const { item } = (e.active.data.current ?? {}) as Dragged, id = item?.id, l = id ? landing(e, id) : null
         setSlot(old => (old?.column === l?.column && old?.index === l?.index ? old : l ? { column: l.column, index: l.index, id: id!, height: e.active.rect.current.initial?.height ?? 60 } : null)) }}
       onDragEnd={e => {
-        const data = (e.active.data.current ?? {}) as Dragged, s = spot(e), id = data.item?.id ?? data.chat?.id, l = id ? landing(e, id) : null
+        const data = (e.active.data.current ?? {}) as Dragged, s = spot(e), id = data.item?.id, l = id ? landing(e, id) : null
         setHeld(null); setAim(null); setSlot(null)
         if (!e.over) return
-        if (data.chat) {
+        if (data.ev) {
           const [kind, day] = String(e.over.id).split('|')
-          if (l) p.adopt(data.chat, { status: l.column as Column }, l.before, l.after)
-          else if (s) p.adopt(data.chat, { day: s.day, time: fromMin(s.minute) })
-          else if (kind === 'day') p.adopt(data.chat, { day })
+          if (s) p.moveEvent(data.ev, s.day, s.minute)
+          else if (kind === 'day') p.moveEvent(data.ev, day)
           return
         }
         if (!data.item) return
@@ -93,10 +92,10 @@ function Shell() {
           <Top />
           <main>
             {p.lost && <p className="lost" role="alert">{p.lost}</p>}
-            {p.view === 'week' ? <WeekPage /> : p.view === 'write' ? <Composer /> : <BoardsPage key={p.view} />}
+            {p.view === 'week' ? <WeekPage /> : <BoardsPage key={p.view} />}
           </main>
         </div>
-        <EditSheet />
+        <EditSheet /><EventSheet /><WritePlans />
         <DragOverlay dropAnimation={null} modifiers={[underPointer]}>{held && <div className="held" data-area={held.area}><i className="ring" />{held.title}</div>}</DragOverlay>
       </AimContext></SlotContext>
       <Toaster position="bottom-center" visibleToasts={1} duration={6000} toastOptions={{ className: 'toast' }} />

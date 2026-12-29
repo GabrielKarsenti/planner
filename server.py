@@ -9,18 +9,20 @@ from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty, Queue
+from chats import ChatTodos
+from gcal import Google
 from school import School
 from sections import CONFIG, Sections
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
-AREAS = ["Classes", "Internships", "Tutoring", "Projects", "Personal"]
+AREAS = ["Classes", "Internships", "Tutoring", "Projects", "Lifestyle", "Personal"]
 STATUS = {"plan": ["To do", "In progress", "Later", "Done"], "open": ["Needs me", "In progress", "Later", "Done"]}
-REPEATS = ["", "Daily", "Weekdays", "Weekly", "Monthly"]
+REPEATS = ["", "Daily", "Every 3 days", "Weekdays", "Weekly", "Monthly"]
 SIZES = {"Small": 30, "Medium": 90, "Big": 180}
 FOLDERS = {"plan": "Open Work/Planner Items", "open": "Open Work/Open Items"}
 TYPES = {"plan": "plan-item", "open": "open-item"}
-PLAN_KEYS = ["title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "done", "took", "took_by", "source", "chat"]
+PLAN_KEYS = ["title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "done", "took", "took_by", "source", "chat", "next"]
 LOCK = threading.RLock()
 
 
@@ -78,7 +80,7 @@ def label(project):
     m = re.fullmatch(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]", project or "")
     return (m[2] or m[1]) if m else (project or "")
 
-DEFAULTS = {"Classes": 90, "Internships": 45, "Tutoring": 30, "Projects": 60, "Personal": 30}
+DEFAULTS = {"Classes": 90, "Internships": 45, "Tutoring": 30, "Projects": 60, "Lifestyle": 60, "Personal": 30}
 words = lambda title: {w for w in re.findall(r"[a-z]{3,}", title.lower()) if w not in {"the", "and", "for", "with", "from", "that", "this", "into", "due"}}
 
 def estimate(item, done):
@@ -111,6 +113,14 @@ class Vault:
         d = self.root / "School"
         return sorted(p.name for depth in ("*", "*/*") for p in d.glob(depth) if p.is_dir() and re.fullmatch(r"[A-Z]{2,8} \d+[A-Z]*", p.name))  # classes sit in a folder for each term
 
+    def past(self):
+        """Classes that are over. They stay on the School page, folded away."""
+        return [c for c in self.courses() if (self.root / "School/Past Classes" / c).is_dir()]
+
+    def lifestyle(self):
+        d = self.root / "Lifestyle"
+        return sorted(p.name for p in d.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name != "Chats") if d.is_dir() else []
+
     def projects(self):
         found = []
         for group in ("Software Projects", "Engineering Projects", "New Projects"):
@@ -120,7 +130,8 @@ class Vault:
 
     def area(self, name):
         if name in self.courses() or name == "School": return "Classes"
-        return {"Internships": "Internships", "Tutoring": "Tutoring"}.get(name, "Projects")
+        if name in self.lifestyle(): return "Lifestyle"
+        return {"Internships": "Internships", "Tutoring": "Tutoring", "Lifestyle": "Lifestyle"}.get(name, "Projects")
 
     def read(self, kind, path):
         text, st = path.read_bytes().decode("utf-8", "replace"), path.stat()
@@ -161,7 +172,7 @@ class Vault:
 
     # ----- checks -----
     def clean(self, kind, c):
-        allowed = {"plan": {"title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "notes", "chat", "done", "took", "took_by"},
+        allowed = {"plan": {"title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "notes", "next", "chat", "done", "took", "took_by"},
                    "open": {"status", "next", "day", "time", "size", "minutes", "due", "chat", "done", "took", "took_by"}}[kind]
         out = {}
         for k, v in c.items():
@@ -195,7 +206,7 @@ class Vault:
         """Links a class or project page so the note shows up in Obsidian's graph."""
         if not name: return ""
         if name in self.courses(): return f"[[{name}]]"
-        if name in self.projects(): return f"[[{name} Workspace|{name}]]" if any(any(self.root.glob(at)) for at in (f"*/{name}/{name} Workspace.md", f"Professional/*/{name} Workspace.md")) else name
+        if name in self.projects() + self.lifestyle(): return f"[[{name} Workspace|{name}]]" if any(any(self.root.glob(at)) for at in (f"*/{name}/{name} Workspace.md", f"Professional/*/{name} Workspace.md")) else name
         return re.sub(r"[\[\]|]", "", name)
 
     def free_name(self, title, current=None):
@@ -217,7 +228,7 @@ class Vault:
             if k == "done":
                 if c.get("status") == "Done": lines.append(f"done: {c.get('done') or date.today().isoformat()}\n")
                 continue
-            if k in ("chat", "took", "took_by") and not v: continue
+            if k in ("chat", "took", "took_by", "next") and not v: continue
             if k == "source":
                 if source: lines.append(f"source: {source}\n")
                 continue
@@ -328,7 +339,7 @@ class Vault:
 
 
 def step(d, repeat, monthday):
-    if repeat == "Daily": return d + timedelta(1)
+    if repeat in ("Daily", "Every 3 days"): return d + timedelta(1 if repeat == "Daily" else 3)
     if repeat == "Weekdays":
         d += timedelta(1)
         while d.weekday() > 4: d += timedelta(1)
@@ -398,10 +409,11 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True; return self.out(403, {})
         try:
             b = json.loads(self.rfile.read(size))
-            if self.path == "/api/change": r = V.change(b.get("ops"))
-            elif self.path == "/api/undo": V.take_back(b.get("token")); r = {}
+            if self.path == "/api/change": r = V.change(b.get("ops")); G.wake.set()
+            elif self.path == "/api/undo": V.take_back(b.get("token")); r = {}; G.wake.set()
             elif self.path == "/api/sort": r = sort_text(str(b.get("text", ""))[:4000])
-            elif self.path == "/api/settings": r = save_settings(b)
+            elif self.path == "/api/settings": r = save_settings(b); G.wake.set()
+            elif self.path == "/api/event": r = G.edit(b)
             elif self.path == "/api/order": r = save_order(b)
             elif self.path == "/api/school": X.do(b); r = X.state()
             else: return self.out(404, {})
@@ -423,6 +435,7 @@ def save_settings(b):
         s["dayStart"], s["dayEnd"] = a, z
     if isinstance(b.get("calendars"), dict):
         s["calendars"] = {**s.get("calendars", {}), **{str(k): {"show": bool(v.get("show")), "busy": bool(v.get("busy"))} for k, v in b["calendars"].items()}}
+    if isinstance(b.get("google"), str): s["google"] = b["google"][:200]  # the calendar plans are copied to, "" for the usual one, or "off"
     write(A.data / "settings.json", json.dumps(s, indent=1).encode())
     return s
 
@@ -438,24 +451,26 @@ def keep_order(moved):
     old = load("order.json", {})
     new = {k: [moved.get(i, i) for i in ids] for k, ids in old.items()}
     if new != old: write(A.data / "order.json", json.dumps(new, indent=1).encode())
+    G.renamed(moved)
 
 def students(cal):
     return sorted({m[1] for e in cal.get("events", []) for m in [re.fullmatch(r"([A-Z][a-z]+) [Tt]utoring", e.get("title", ""))] if m})
 
 def names(cal):
-    return {"courses": V.courses(), "projects": sorted(set(V.projects()) | {t["project"] for t in T.tabs() if t["group"] != "rest"}), "students": students(cal)}
+    return {"courses": V.courses(), "past": V.past(), "lifestyle": V.lifestyle(), "projects": sorted(set(V.projects()) | {t["project"] for t in T.tabs() if t["project"] and t["group"] not in ("rest", "lifestyle")}), "students": students(cal)}
 
 def state():
     cal = load("calendar.json", {"status": "missing", "calendars": [], "events": []})
     items = V.items()
+    cal = {**cal, "events": G.others(cal.get("events", []), items)}
     tabs = T.tabs({i["project"] for i in items if i["area"] != "Classes"}); own = {t["name"] for t in tabs}
-    return {"items": [{**i, "tab": T.of(i, own)} for i in items], "tabs": tabs, "chats": T.talks(), "order": load("order.json", {}), "school": X.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
+    return {"items": [{**i, "tab": T.of(i, own)} for i in items], "tabs": tabs, "chats": T.talks(), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
 
 def sort_text(text):
     text = text.strip()
     if not text: raise Bad("Type a plan first.")
     n = names(load("calendar.json", {}))
-    about = f"Classes: {', '.join(n['courses'])}. Tutoring students: {', '.join(n['students'])}. Projects: {', '.join(n['projects'])}."
+    about = f"Classes: {', '.join(n['courses'])}. Tutoring students: {', '.join(n['students'])}. Projects: {', '.join(n['projects'])}. Lifestyle: {', '.join(n['lifestyle']) or 'Gym'}."
     found = M.ask(text, about)
     if found: return {"by": "model", "items": found}
     parts = [p.strip(" .-•*") for p in re.split(r"\n|;|,\s+(?:and\s+|then\s+)?|\.\s+(?=[A-Z])", text)]
@@ -469,7 +484,7 @@ def watch_calendar(helper):
         # The app's own window or an earlier copier already does this job. The model and school helpers don't.
         running = subprocess.run(["/bin/ps", "-axo", "command="], capture_output=True, text=True).stdout.splitlines()
         if not any(c.startswith(str(helper)) and "--model" not in c and "--school" not in c for c in running):
-            subprocess.run(["/usr/bin/open", "-gj", str(helper.parents[2]), "--args", "--calendar", str(os.getpid())], capture_output=True)
+            subprocess.run(["/usr/bin/open", "-gj", str(helper.parents[2]), "--args", "--calendar", str(os.getpid()), "--data", str(A.data.resolve())], capture_output=True)
         time.sleep(60)
 
 
@@ -480,6 +495,7 @@ if __name__ == "__main__":
     p.add_argument("--helper", type=Path, default=HOME / "Applications/Planner.app/Contents/MacOS/Planner")
     p.add_argument("--port", type=int, default=8015)
     p.add_argument("--watch-calendar", action="store_true", help="keep the calendar copy fresh without the Planner window")
+    p.add_argument("--no-google", action="store_true", help="read the calendar but never change it")
     p.add_argument("--claude", type=Path, default=CONFIG, help="the Claude app's settings file, for the project tabs")
     p.add_argument("--canvas", default="https://canvas.instructure.com")
     p.add_argument("--gradescope", default="https://www.gradescope.com")
@@ -487,9 +503,13 @@ if __name__ == "__main__":
     if not (A.vault / "Open Work").is_dir(): raise SystemExit(f"Can't find the vault at {A.vault}")
     V, M, T = Vault(A.vault), Model(A.helper), Sections(A.vault, A.data / "tabs.json", A.claude)
     X = School(V, A.helper, A.data, LOCK, {"canvas": A.canvas.rstrip("/"), "gradescope": A.gradescope.rstrip("/")})
+    G = Google(V, A.data, A.helper, LOCK, lambda: load("settings.json", {}), step, Bad, write)
+    C = ChatTodos(V, T, A.data, LOCK, load, write)
     V.renamed = keep_order
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(("127.0.0.1", A.port), Handler)
     if A.watch_calendar: threading.Thread(target=watch_calendar, args=(A.helper,), daemon=True).start()
     threading.Thread(target=X.keep_fresh, daemon=True).start()
+    threading.Thread(target=C.keep_matched, daemon=True).start()
+    if not A.no_google: threading.Thread(target=G.keep_synced, daemon=True).start()
     server.serve_forever()

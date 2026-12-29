@@ -12,6 +12,7 @@ export function eventArea(title: string, calendar: string, n: Names): Area {
   if (/tutor/i.test(t) || n.students.some(s => title.startsWith(s))) return 'Tutoring'
   if (n.courses.some(c => t.toUpperCase().includes(c)) || /\b(lecture|midterm|final exam|office hours|recitation|problem set)\b/i.test(t)) return 'Classes'
   if (/\b(interview|recruiter|career fair|internship)\b/i.test(t)) return 'Internships'
+  if (/\b(gym|workout|tennis|yoga)\b/i.test(t)) return 'Lifestyle'
   return 'Personal'
 }
 
@@ -20,14 +21,17 @@ export function readEvents(s: State): Ev[] {
   return s.calendar.events.flatMap(e => {
     const c = cals.get(e.calendar)
     if (!c?.show || e.declined) return []
-    return [{ id: e.id, title: e.title, start: new Date(e.start), end: new Date(e.end), allDay: e.allDay, busy: c.busy && !e.free && !e.allDay, area: eventArea(e.title, c.title, s.names), place: e.place, calendar: c.title }]
+    return [{ id: e.id, title: e.title, start: new Date(e.start), end: new Date(e.end), allDay: e.allDay, busy: c.busy && !e.free && !e.allDay, area: eventArea(e.title, c.title, s.names), place: e.place, calendar: c.title, can: e.can, repeats: e.repeats, guests: e.guests, home: e.calendar }]
   })
 }
 
 export const lengthOf = (i: { minutes: number | null }) => i.minutes ?? 30
 export interface Span { from: number; to: number }
-export interface Block extends Span { id: string; title: string; kind: 'event' | 'plan'; area: Area; lane: number; lanes: number; item?: Item; ev?: Ev }
-export interface DayInfo { day: string; items: Item[]; allDay: Ev[]; blocks: Block[]; spans: Span[]; open: number; used: number; total: number; over: number; share: number; meets: number }
+export interface Block extends Span { id: string; title: string; kind: 'event' | 'plan' | 'hint'; area: Area; lane: number; lanes: number; item?: Item; ev?: Ev; /** A later day of a repeating plan. */ again?: boolean }
+/** A time the planner suggests for a task that has none. Nothing is saved until you keep it. */
+export interface Hint { item: Item; day: string; from: number; again: boolean }
+export interface Hints { on: Map<string, Hint[]>; has: (i: Item, day: string) => boolean }
+export interface DayInfo { hints: Hint[]; /** Tasks for this day that no free time was found for. */ loose: Item[]; day: string; items: Item[]; /** Repeating plans that come round again on this day. */ again: Item[]; allDay: Ev[]; blocks: Block[]; spans: Span[]; open: number; used: number; total: number; over: number; share: number; meets: number }
 
 function join(spans: Span[]) {
   const out: Span[] = []
@@ -53,19 +57,65 @@ function lanes(blocks: Block[]) {
   return blocks
 }
 
+/** Does a repeating plan come round on this later day? */
+export function comesRound(i: Pick<Item, 'day' | 'repeat'>, day: string) {
+  if (!i.repeat || !isDate(i.day) || day <= i.day) return false
+  const n = gap(i.day, day), d = at(day), week = d.getDay()
+  if (i.repeat === 'Monthly') return d.getDate() === Math.min(at(i.day).getDate(), new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())
+  return i.repeat === 'Daily' || (i.repeat === 'Every 3 days' && n % 3 === 0) || (i.repeat === 'Weekdays' && week > 0 && week < 6) || (i.repeat === 'Weekly' && n % 7 === 0)
+}
+
 /** Everything about one day. Minutes are counted from midnight. Pass `now` to count only what's left of today. */
-export function dayInfo(day: string, items: Item[], events: Ev[], s: Settings, now?: number): DayInfo {
+export function dayInfo(day: string, items: Item[], events: Ev[], s: Settings, now?: number, hints?: Hints): DayInfo {
   const zero = at(day).getTime(), next = at(plus(day, 1)).getTime(), a = s.dayStart * 60, z = s.dayEnd * 60
   const mine = items.filter(i => i.day === day && i.status !== 'Done')
+  const again = day >= iso(new Date()) ? items.filter(i => i.status !== 'Done' && comesRound(i, day)) : []
   const todays = events.filter(e => e.start.getTime() < next && e.end.getTime() > zero)
   const min = (d: Date) => { const t = d.getTime(); return t <= zero ? 0 : t >= next ? 1440 : d.getHours() * 60 + d.getMinutes() }
   const blocks: Block[] = todays.filter(e => !e.allDay).map(e => ({ id: e.id, title: e.title, kind: 'event', area: e.area, from: min(e.start), to: Math.max(min(e.end), min(e.start) + 10), lane: 0, lanes: 1, ev: e }))
-  for (const i of items) if (i.day === day && i.time) blocks.push({ id: i.id, title: i.title, kind: 'plan', area: i.area, from: toMin(i.time), to: Math.min(1440, toMin(i.time) + lengthOf(i)), lane: 0, lanes: 1, item: i })
+  for (const i of [...items.filter(i => i.day === day), ...again]) if (i.time) blocks.push({ id: i.id, ...(i.day === day ? {} : { again: true }), title: i.title, kind: 'plan', area: i.area, from: toMin(i.time), to: Math.min(1440, toMin(i.time) + lengthOf(i)), lane: 0, lanes: 1, item: i })
   const start = Math.min(z, Math.max(a, now ?? a))
   const spans = join(blocks.filter(b => (b.item ? b.item.status !== 'Done' : b.ev!.busy)).map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from))
   const clip = (b: Block[]) => join(b.map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from)), meets = clip(blocks.filter(b => b.ev?.busy)).reduce((n, b) => n + b.to - b.from, 0)
-  const total = z - start, loose = mine.filter(i => !i.time).reduce((n, i) => n + lengthOf(i), 0), used = spans.reduce((n, b) => n + b.to - b.from, 0) + loose
-  return { day, items: mine, allDay: todays.filter(e => e.allDay), blocks: lanes(blocks), spans, open: Math.max(0, total - used), over: Math.max(0, used - total), used, total, share: total ? used / total : 1, meets }
+  const here = hints?.on.get(day) ?? [], loose = [...mine, ...again].filter(i => !i.time && !hints?.has(i, day))
+  const total = z - start, used = [...loose, ...here.map(h => h.item)].reduce((n, i) => n + lengthOf(i), 0) + spans.reduce((n, b) => n + b.to - b.from, 0)
+  for (const h of here) blocks.push({ id: h.item.id, ...(h.again && { again: true }), title: h.item.title, kind: 'hint', area: h.item.area, from: h.from, to: h.from + slotOf(h.item), lane: 0, lanes: 1, item: h.item })
+  return { day, hints: here, loose, items: mine, again, allDay: todays.filter(e => e.allDay), blocks: lanes(blocks), spans, open: Math.max(0, total - used), over: Math.max(0, used - total), used, total, share: total ? used / total : 1, meets }
+}
+
+/** Short tasks get half an hour, so there's room to read them and a little to spare. */
+const slotOf = (i: Item) => Math.max(30, lengthOf(i))
+const GYM = 17 * 60, TASKS = 10 * 60, restDay = (i: Item) => i.area === 'Lifestyle' && /\brest\b/i.test(i.title)
+
+/** Finds a free time for every task that has a day or a deadline but no hour. What doesn't fit moves on to the next day with room. */
+export function suggest(items: Item[], events: Ev[], s: Settings, today: string, now: number, ahead = 60): Hints {
+  const on = new Map<string, Hint[]>(), placed = new Set<string>()
+  const open = items.filter(i => i.status !== 'Done' && !i.time && !restDay(i) && (isDate(i.day) || isDate(i.due)))
+  const target = (i: Item) => { const d = [i.day, i.due].filter(isDate).sort()[0]; return d < today ? today : d }
+  let waiting: { item: Item; since: number }[] = []
+  for (let n = 0; n <= ahead; n++) {
+    const day = plus(today, n), z = s.dayEnd * 60, start = Math.max(s.dayStart * 60, n ? 0 : Math.ceil(now / 15) * 15)
+    waiting = [...waiting.filter(w => n - w.since <= 7), ...open.filter(i => target(i) === day).map(item => ({ item, since: n }))]
+    const again = open.filter(i => target(i) !== day && comesRound(i, day))
+    if (!waiting.length && !again.length) continue
+    const taken: Span[] = dayInfo(day, items, events, s).blocks.filter(b => (b.item ? b.item.status !== 'Done' : b.ev!.busy)).map(b => ({ from: b.from, to: b.to }))
+    const room = (from: number, need: number) => {
+      for (const t of join(taken)) { if (from + need <= t.from) break; if (t.to > from) from = Math.ceil(t.to / 15) * 15 }
+      return from + need <= z ? from : -1
+    }
+    const list = [...waiting.map(w => ({ item: w.item, again: false })), ...again.map(item => ({ item, again: true }))]
+    const gym = (i: Item) => i.area === 'Lifestyle'
+    list.sort((a, b) => +gym(b.item) - +gym(a.item) || (a.item.due || '9').localeCompare(b.item.due || '9'))
+    for (const { item, again } of list) {
+      const need = slotOf(item), liked = room(Math.max(start, gym(item) ? GYM : TASKS), need), from = liked < 0 ? room(start, need) : liked
+      if (from < 0) continue
+      taken.push({ from, to: from + need })
+      on.set(day, [...(on.get(day) ?? []), { item, day, from, again }])
+      placed.add(item.repeat ? `${item.id}|${again ? day : item.day}` : item.id)
+      if (!again) waiting = waiting.filter(w => w.item !== item)
+    }
+  }
+  return { on, has: (i, day) => placed.has(i.repeat ? `${i.id}|${day}` : i.id) }
 }
 
 /** The day with the most open time up to a deadline. It leaves the last day free when it can. */
@@ -87,10 +137,11 @@ export function hoursFor(infos: DayInfo[], s: Settings): [number, number] {
 }
 
 /** All-day events to name on this day. One that lasts for days is named once, on the first day in view (and again each Monday when `weekly`). */
-export function allDayNames(day: string, info: DayInfo, first: string, today: string, weekly = false) {
+export const allDayNames = (...a: Parameters<typeof allDayEvents>) => allDayEvents(...a).map(e => e.name)
+export function allDayEvents(day: string, info: DayInfo, first: string, today: string, weekly = false): { name: string; ev: Ev }[] {
   return info.allDay.flatMap(e => {
     const from = iso(e.start), last = plus(iso(new Date(+e.end - 1000)), 0)
-    if (last === from) return [e.title]
-    return day === from || day === first || (weekly && at(day).getDay() === 1) ? [last === day ? e.title : `${e.title}, until ${dayLabel(last, today).replace(/^(Today|Tomorrow)$/, x => x.toLowerCase())}`] : []
+    if (last === from) return [{ name: e.title, ev: e }]
+    return day === from || day === first || (weekly && at(day).getDay() === 1) ? [{ name: last === day ? e.title : `${e.title}, until ${dayLabel(last, today).replace(/^(Today|Tomorrow)$/, x => x.toLowerCase())}`, ev: e }] : []
   })
 }

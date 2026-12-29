@@ -171,7 +171,7 @@ class Handoff:
         first = ""
         for path in self.chats.glob("*/*/local_*.json"):
             try:
-                if path.stat().st_mtime * 1000 < r["at"]: continue
+                if path.stat().st_mtime * 1000 < r["at"] - 60e3: continue
                 c = json.loads(path.read_text())
                 if c.get("createdAt", 0) < r["at"] - 60e3 or not re.fullmatch(r"local_[\w-]{8,60}", c["sessionId"]) or not re.fullmatch(r"[\w-]{8,60}", c.get("cliSessionId") or ""): continue
                 for talk in self.talks.glob(f"*/{c['cliSessionId']}.jsonl"):

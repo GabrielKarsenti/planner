@@ -14,6 +14,7 @@ from voice import Voice
 from colors import Colors
 from gcal import Google
 from handoff import Handoff
+from notice import Notice
 from organize import Organizer
 from phone import PORT as PHONE_PORT, Phone
 from school import School
@@ -545,6 +546,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/event": r = G.edit(b)
             elif self.path == "/api/order": r = save_order(b)
             elif self.path == "/api/send": r = {"send": H.send, "send all": H.send_all, "stop": H.stop}[b.get("do")](b); G.wake.set()
+            elif self.path == "/api/notice": r = N.answer(b); G.wake.set()
             elif self.path == "/api/open": r = open_file(b)
             elif self.path == "/api/school": X.do(b); r = X.state()
             else: return self.out(404, {})
@@ -626,7 +628,7 @@ def state():
     tabs = T.tabs({i["project"] for i in items if i["area"] != "Classes"}); own = {t["name"] for t in tabs}
     named = names(cal)
     items = [{**i, "tab": T.of(i, own), "matters": O.weight(i)} for i in items if not i["split"]]
-    return {"items": items, "colors": colors(items, tabs, named, cal["calendars"]), "tabs": tabs, "chats": T.talks(), "sent": H.state(items), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "organized": O.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": named, "vault": V.root.name}
+    return {"items": items, "colors": colors(items, tabs, named, cal["calendars"]), "tabs": tabs, "chats": T.talks(), "sent": H.state(items), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "organized": O.state(), "noticed": N.state(items), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": named, "vault": V.root.name}
 
 def sort_text(text):
     text = text.strip()
@@ -657,6 +659,7 @@ if __name__ == "__main__":
     p.add_argument("--helper", type=Path, default=HOME / "Applications/Planner.app/Contents/MacOS/Planner")
     p.add_argument("--port", type=int, default=8015)
     p.add_argument("--watch-calendar", action="store_true", help="keep the calendar copy fresh without the Planner window")
+    p.add_argument("--no-notice", action="store_true", help="don't check off what he did by himself")
     p.add_argument("--no-google", action="store_true", help="read the calendar but never change it")
     p.add_argument("--claude", type=Path, default=CONFIG, help="the Claude app's settings file, for the project tabs")
     p.add_argument("--talks", type=Path, default=HOME / ".claude/projects", help="where Claude keeps its chats, to find the one a task was sent to")
@@ -675,6 +678,8 @@ if __name__ == "__main__":
     HUES = Colors(A.data / "colors.json", write)
     O = Organizer(V, M, step, A.data, LOCK, load, write, G.others, lambda: load("settings.json", {}))
     O.wake = G.wake.set
+    N = Notice(V, S, A.data, LOCK, load, write)
+    N.wake = G.wake.set
     if not A.no_google: O.ready = G.caught_up
     V.renamed = keep_order
     ThreadingHTTPServer.allow_reuse_address = True
@@ -684,6 +689,7 @@ if __name__ == "__main__":
     threading.Thread(target=C.keep_matched, daemon=True).start()
     threading.Thread(target=H.keep_matched, daemon=True).start()
     threading.Thread(target=O.keep_tidy, daemon=True).start()
+    if not A.no_notice: threading.Thread(target=N.keep_noticing, daemon=True).start()
     if not A.no_google: threading.Thread(target=G.keep_synced, daemon=True).start()
     try: Phone(V, state, G.wake.set, A.data, LOCK, load, write, Bad).start(A.phone_port)
     except OSError as e: print(f"The iPhone app can't connect: port {A.phone_port} is taken ({e.strerror}).", flush=True)

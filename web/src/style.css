@@ -420,9 +420,12 @@ button.all:hover { background: var(--hover) }
 .body-text a, .links a { color: var(--go) }
 .body-text .bullet { display: flex; gap: 8px }
 .body-text code { font-size: .8125rem; background: var(--pick); padding: 0 4px; border-radius: 3px }
-.links { display: flex; gap: 18px; font-size: .8125rem; font-weight: 500 }
-.links a { display: inline-flex; gap: 6px; align-items: center; text-decoration: none }
-.links a:hover { text-decoration: underline }
+.links { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: .8125rem; font-weight: 500 }
+.links a, .links button { display: inline-flex; gap: 6px; align-items: center; max-width: 100%; text-decoration: none }
+.links button { padding: 0; border: 0; background: none; color: var(--go); font: inherit; cursor: pointer }
+.links button svg { flex: none }
+.links button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.links a:hover, .links button:hover { text-decoration: underline }
 .sheet footer { display: flex; justify-content: space-between; padding: 12px 20px; border-top: 1px solid var(--line) }
 .toast { font-family: inherit !important; font-size: .8125rem !important; background: light-dark(#2f3237, #f0f0f1) !important; color: light-dark(#fff, #1c1c1d) !important; border: 0 !important; border-radius: 8px !important; box-shadow: var(--float) !important }
 .toast [data-button] { background: none !important; color: light-dark(#8fe3b7, #146b42) !important; font-weight: 600 !important; font-size: .8125rem !important }

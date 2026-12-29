@@ -1,7 +1,8 @@
 """Run with: python3 test_handoff.py. Uses a pretend Claude and a pretend Swoop, so nothing real is started."""
-import json, socket, sys, tempfile, threading, unittest
+import json, socket, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 sys.argv = ["server.py"]
 import server
 from handoff import Handoff
@@ -14,10 +15,10 @@ class Send(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory(dir="/tmp"); root = self.root = Path(self.dir.name)
         for k in server.FOLDERS.values(): (root / "v" / k).mkdir(parents=True)
         for p in ("School", "Off Pillow", "Insomnia"): (root / "p" / p).mkdir(parents=True)
-        self.v, data, self.calls, self.out = server.Vault(root / "v"), root / "data", [], SimpleNamespace(returncode=0, stdout="backgrounded · abcd1234 · x\n", stderr="")
+        self.v, data, self.calls, self.out = server.Vault(root / "v"), root / "data", [], SimpleNamespace(returncode=0, stdout="", stderr="")
         load = lambda n, d: json.loads((data / n).read_text()) if (data / n).exists() else d
         def run(words, **more): self.calls.append((words, more)); return self.out
-        self.h = Handoff(self.v, lambda i: i["project"], data, threading.RLock(), load, server.write, server.Bad, projects=root / "p", claude=root / "claude", jobs=root / "jobs", door=root / "s", run=run)
+        self.h = Handoff(self.v, lambda i: i["project"], lambda: ["Off Pillow", "School"], data, threading.RLock(), load, server.write, server.Bad, projects=root / "p", chats=root / "chats", talks=root / "talks", door=root / "s", run=run)
         self.v.renamed = self.h.renamed
         self.id = self.add("Off Pillow - Domain", "Off Pillow")
 
@@ -25,7 +26,12 @@ class Send(unittest.TestCase):
     def add(self, name, project):
         (self.root / "v/Open Work/Open Items" / f"{name}.md").write_text(f'---\ntype: open-item\nproject: "{project}"\nstatus: Needs me\nnext: "Renew it."\n---\nBody\n')
         return f"open/{name}.md"
-    def job(self, **s): d = self.root / "jobs/abcd1234"; d.mkdir(parents=True, exist_ok=True); (d / "state.json").write_text(json.dumps({"sessionId": SESSION, **s}))
+    def link(self, n=0): u = urlsplit(self.calls[n][0][1]); q = parse_qs(u.query); return u.scheme + "://" + u.netloc + u.path, q["q"][0], q["folder"][0]
+    def chat(self, words, name="local_" + SESSION, made=None):
+        """A chat the app started, the way it keeps them."""
+        for d in ("chats/a/b", "talks/x"): (self.root / d).mkdir(parents=True, exist_ok=True)
+        (self.root / f"chats/a/b/{name}.json").write_text(json.dumps({"sessionId": name, "cliSessionId": name[6:], "createdAt": made or time.time() * 1000}))
+        (self.root / f"talks/x/{name[6:]}.jsonl").write_text(json.dumps({"message": words}))
     def item(self): return self.h.item(self.id)
     def now(self): return self.h.state(self.v.items()).get(self.id)
     def swoop(self, *replies):
@@ -36,40 +42,46 @@ class Send(unittest.TestCase):
             s.close()
         threading.Thread(target=serve, daemon=True).start()
 
-    def test_claude_starts_in_the_project(self):
+    def test_claude_gets_a_draft_for_its_section(self):
         self.assertEqual(self.h.send({"id": self.id, "to": "claude"}), {"place": "Off Pillow"})
-        words, more = self.calls[0]
-        self.assertEqual(more["cwd"], str(self.root / "p/Off Pillow")); self.assertIn("--bg", words); self.assertEqual(words[words.index("--permission-mode") + 1], "auto")
-        self.assertIn("Renew it.", words[-1]); self.assertIn("Domain", words[-1]); self.assertNotIn("CLAUDECODE", more["env"])
-        self.assertEqual(self.item()["status"], "In progress"); self.assertEqual(self.now()["state"], "working")
-        with self.assertRaises(server.Bad): self.h.send({"id": self.id, "to": "swoop"})
-        self.assertEqual(len(self.calls), 1)
+        where, words, folder = self.link()
+        self.assertEqual((where, folder), ("claude://code/new", str(self.root / "p/Off Pillow")))
+        self.assertTrue(words.startswith("Domain\n")); self.assertIn("section “Off Pillow”", words); self.assertIn("Renew it.", words)
+        self.assertEqual(self.now()["state"], "waiting"); self.assertEqual((self.item()["status"], self.item()["chat"]), ("Needs me", ""))
 
-    def test_other_folders(self):
+    def test_sections_and_folders(self):
         i = self.item()
-        self.assertEqual(self.h.place({**i, "area": "Classes", "project": "ENGR 110L"}), ("ENGR 110L", self.root / "p/School"))
-        self.assertEqual(self.h.place({**i, "project": "Noctal"})[1], self.root / "p/Insomnia")
+        self.assertEqual(self.h.place({**i, "area": "Classes", "project": "ENGR 110L"}), ("School", self.root / "p/School"))
+        self.assertEqual(self.h.place({**i, "project": "Noctal"}), ("", self.root / "p/Insomnia"))
         self.assertEqual(self.h.place({**i, "project": "Cooling Laptop"})[1], self.root / "v")
+        self.assertNotIn("sidebar section", self.h.brief(i, "", "x"))
 
-    def test_question_then_open(self):
-        self.h.send({"id": self.id, "to": "claude"}); self.job(state="working", tempo="blocked", needs="answer: Red or blue?")
-        self.assertEqual((self.now()["state"], self.now()["note"]), ("asks", "Red or blue?"))
-        self.h.open({"id": self.id})
-        self.assertEqual([c[0][1:] for c in self.calls[1:]], [["stop", "abcd1234"], [f"claude://resume?session={SESSION}"]])
-        self.assertEqual(self.item()["chat"], f"claude://claude.ai/epitaxy/local_{SESSION}"); self.assertIsNone(self.now())
+    def test_started_chat_is_linked(self):
+        self.h.send({"id": self.id, "to": "claude"}); words = self.link()[1]
+        self.chat("Something else"); self.assertEqual(self.h.match(), 1); self.assertIsNotNone(self.now())
+        self.chat(words, "local_old-chat-1", 1000); self.assertEqual(self.h.match(), 1)
+        self.chat(words); self.assertEqual(self.h.match(), 0)
+        self.assertEqual((self.item()["status"], self.item()["chat"]), ("In progress", f"claude://claude.ai/epitaxy/local_{SESSION}")); self.assertIsNone(self.now())
 
-    def test_no_open_while_working(self):
-        self.h.send({"id": self.id, "to": "claude"}); self.job(state="working", tempo="busy")
-        with self.assertRaises(server.Bad): self.h.open({"id": self.id})
+    def test_again_never_mind_and_old_drafts(self):
+        self.h.send({"id": self.id, "to": "claude"}); self.h.send({"id": self.id, "to": "claude"})
+        self.chat(self.link(0)[1]); self.assertEqual(self.h.match(), 1)  # only the newest one counts
+        self.h.stop({"id": self.id}); self.assertIsNone(self.now()); self.assertEqual((self.item()["status"], self.h.match()), ("Needs me", 0))
+        self.h.send({"id": self.id, "to": "claude"}); self.h.keep(self.id, {**self.h.all()[self.id], "at": 1}); self.assertEqual(self.h.match(), 0); self.assertIsNone(self.now())
 
-    def test_stop_puts_it_back(self):
-        self.h.send({"id": self.id, "to": "claude"}); self.job(state="working"); self.h.stop({"id": self.id})
-        self.assertEqual(self.item()["status"], "Needs me"); self.assertEqual(self.now()["state"], "stopped")
-        self.h.open({"id": self.id}); self.assertTrue(self.item()["chat"])
+    def test_looks_by_itself(self):
+        threading.Thread(target=self.h.keep_matched, daemon=True).start(); time.sleep(.1)
+        run = self.h.run
+        def start(words, **more): self.out2 = run(words, **more); self.chat(self.link()[1], made=time.time() * 1000 + 5); return self.out2
+        self.h.run = start; self.h.send({"id": self.id, "to": "claude"})
+        for _ in range(60):
+            if self.item()["chat"]: break
+            time.sleep(.1)
+        self.assertTrue(self.item()["chat"])
 
     def test_failed_start_changes_nothing(self):
-        self.out = SimpleNamespace(returncode=1, stdout="", stderr="Workspace not trusted")
-        with self.assertRaisesRegex(server.Bad, "trust it"): self.h.send({"id": self.id, "to": "claude"})
+        self.out = SimpleNamespace(returncode=1, stdout="", stderr="")
+        with self.assertRaisesRegex(server.Bad, "didn't open"): self.h.send({"id": self.id, "to": "claude"})
         self.assertEqual(self.item()["status"], "Needs me"); self.assertIsNone(self.now()); self.assertFalse(self.h.starting)
 
     def test_swoop(self):

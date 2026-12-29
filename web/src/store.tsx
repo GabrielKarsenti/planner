@@ -158,11 +158,12 @@ function usePlannerState() {
     if (to === 'Done') finish(i)
     else change([{ op: 'update', id: i.id, changes: { status: statusFor(i, to) } }], `Moved “${shortName(i)}” to ${to}`)
   }, [state, change, finish, load])
+  const openFile = useCallback(async (id: string, link: string) => { try { await api('/api/open', { id, link }) } catch (e) { toast.error((e as Error).message) } }, [])
   const saveSettings = useCallback(async (b: unknown) => { try { await api('/api/settings', b); await load() } catch (e) { toast.error((e as Error).message) } }, [load])
   const sort = useCallback((text: string) => api<{ by: 'model' | 'rules'; items: { words: string; area: string; minutes: number }[] }>('/api/sort', { text }), [])
 
   if (!state || !derived) return { ready: false as const, lost, load }
-  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, today, now, editing, edit: setEditing, writing, setWriting, here: openTab(view, tabs[view], state), changeEvent, moveEvent, change, finish, move, keep, hints: derived.hints, send, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
+  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, today, now, editing, edit: setEditing, writing, setWriting, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, move, keep, hints: derived.hints, send, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
 }
 export type Planner = Extract<ReturnType<typeof usePlannerState>, { ready: true }>
 const Ctx = createContext<Planner | null>(null)

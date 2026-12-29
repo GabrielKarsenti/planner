@@ -2,7 +2,7 @@ import * as Popover from '@radix-ui/react-popover'
 import { CalendarDays, Flag } from 'lucide-react'
 import { useState } from 'react'
 import { DayPicker } from 'react-day-picker'
-import { daysFrom } from '../lib/busy'
+import { AHEAD, daysFrom } from '../lib/busy'
 import { at, clock, dayLabel, dueLabel, iso, isDate, readTime } from '../lib/dates'
 import { usePlanner } from '../store'
 import { freeWords } from './Bits'
@@ -21,9 +21,8 @@ export function DayButton({ value, onChange }: { value: string; onChange: (d: st
       <Popover.Trigger className="field-btn" data-empty={!value || undefined}><CalendarDays size={14} />{value ? dayLabel(value, p.today) : 'Pick a day'}</Popover.Trigger>
       <Popover.Portal><Popover.Content className="pop day-pop" align="start" sideOffset={6} collisionPadding={12}>
         {month ? <Month value={value} onPick={pick} /> : <>
-          {daysFrom(p.today, 7).map(d => <button key={d} className="pick" aria-pressed={d === value} onClick={() => pick(d)}><span>{dayLabel(d, p.today)}</span><small>{freeWords(p.info(d))}</small></button>)}
+          {daysFrom(p.today, AHEAD + 1).map(d => <button key={d} className="pick" aria-pressed={d === value} onClick={() => pick(d)}><span>{dayLabel(d, p.today)}</span><small>{freeWords(p.info(d))}</small></button>)}
           <hr />
-          <button className="pick" aria-pressed={value === 'This week'} onClick={() => pick('This week')}><span>Sometime this week</span></button>
           <button className="pick" aria-pressed={!value} onClick={() => pick('')}><span>No day yet</span></button>
           <button className="pick" onClick={() => setMonth(true)}><span>Another day…</span></button>
         </>}

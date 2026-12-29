@@ -1,8 +1,8 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useDroppable } from '@dnd-kit/core'
 import { cardsIn } from '../lib/board'
-import { byDue, byTime, inOrder } from '../lib/busy'
-import { gap, isDate, plus, sundayOf } from '../lib/dates'
+import { byDue, byTime, inOrder, listOf, LISTS, planned, type List } from '../lib/busy'
+import { gap, plus, sundayOf } from '../lib/dates'
 import type { Area, Item, Tab } from '../lib/types'
 import { usePlanner } from '../store'
 import { AddTask } from './Bits'
@@ -63,33 +63,37 @@ export function Assignments({ items, project }: { items: Item[]; project: string
   )
 }
 
-/** What the planner moved forward this morning, with a way back. */
+/** What the planner moved this morning, with a way back. */
 function Moved() {
   const p = usePlanner(), o = p.state.organized
   if (!o?.moved.length || !o.undo || o.day !== p.today) return null
-  const n = o.moved.length
-  return <p className="moved" title={o.moved.map(m => m.title).join('\n')}><span>Moved {n} {n === 1 ? 'task' : 'tasks'} forward</span><button onClick={() => p.undoMoves(o.undo)}>Undo</button></p>
+  const off = o.moved.filter(m => !m.to).length, on = o.moved.length - off, tasks = (n: number) => `${n} ${n === 1 ? 'task' : 'tasks'}`
+  return <p className="moved" title={o.moved.map(m => m.title).join('\n')}><span>Moved {[on && `${tasks(on)} forward`, off && `${tasks(off)} back to this list`].filter(Boolean).join(' and ')}</span><button onClick={() => p.undoMoves(o.undo)}>Undo</button></p>
 }
 
-/** The main page's list: every open task from every page in the order to do them, then what's for later. */
-export function Everything() {
-  const p = usePlanner(), used = new Set<Item>(), pick = (f: (i: Item) => boolean) => inOrder(p.live.filter(i => !used.has(i) && f(i) && used.add(i)))
-  const later = pick(i => i.status === 'Later'), by = (n: number) => pick(i => isDate(i.day) && i.day <= plus(p.today, n))
-  const byDay = (list: Item[]) => list.sort((a, b) => (isDate(a.day) ? a.day : '9').localeCompare(isDate(b.day) ? b.day : '9')) // keeps the order within a day
-  const today = by(0), tomorrow = by(1), week = byDay([...by(6), ...pick(i => i.day === 'This week')]), next = byDay(by(13)), after = byDay(pick(i => isDate(i.day)))
+const EMPTY: Record<List, string> = { 'To do soon': 'Nothing waiting. Drag a task here to take it off the calendar.', 'To do later': 'Drag a task here to put it off.', Tentative: 'For what waits on a reply or may not happen.' }
+/** How many tasks a list shows at first, so all three stay within reach. */
+const FIRST = 6
+/** One of the three lists. It stays when it's empty, so there's always somewhere to drop a task. */
+function Waiting({ name, items }: { name: List; items: Item[] }) {
+  const { setNodeRef, isOver } = useDroppable({ id: `list|${name}` }), [all, setAll] = useState(false), shown = all ? items : items.slice(0, FIRST)
   return (
-    <Pane to="This week">
+    <section ref={setNodeRef} className="bunch" aria-label={name}><h2>{name}<small>{items.length}</small></h2>
+      <div className="drop" data-over={isOver || undefined}>{items.length ? shown.map(i => <Row key={i.id} item={i} show={['day', 'time']} />) : <p className="empty">{EMPTY[name]}</p>}</div>
+      {items.length > FIRST && <button className="more-rows" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${items.length}`}</button>}
+    </section>
+  )
+}
+
+/** The main page's list: every open task that isn't on the calendar, by how soon it should be done. */
+export function Everything() {
+  const p = usePlanner(), left = inOrder(p.live.filter(i => !planned(i, p.today, p.hints)))
+  return (
+    <Pane to="">
       <AddTask />
       <Moved />
       <Select />
-      {!p.live.length && <p className="empty">Nothing to do. Add a task above, or press Write plans.</p>}
-      <Group name="Today" items={today} show={['time']} />
-      <Group name="Tomorrow" items={tomorrow} show={['time']} />
-      <Group name="This week" items={week} show={['day', 'time']} />
-      <Group name="Next week" items={next} show={['day', 'time']} />
-      <Group name="After that" items={after} show={['day', 'time']} />
-      <Group name="No day yet" items={pick(() => true)} show={['day', 'time']} />
-      <Group name="Later" items={byDay(later)} show={['day', 'time']} />
+      {LISTS.map(l => <Waiting key={l} name={l} items={left.filter(i => listOf(i, p.today) === l)} />)}
     </Pane>
   )
 }
@@ -102,7 +106,7 @@ export function ProjectTasks({ items, tab, area }: { items: Item[]; tab?: Tab; a
       <AddTask area={tab?.area ?? area} project={tab?.project} />
       <Select short />
       {!live.length && <p className="empty">Nothing open here.</p>}
-      {(['To do', 'In progress', 'Later'] as const).map(c => <Group key={c} name={c} items={cardsIn(live, c, p.state.order)} plain={!!tab} />)}
+      {(['To do', 'In progress', 'Later', 'Tentative'] as const).map(c => <Group key={c} name={c} items={cardsIn(live, c, p.state.order)} plain={!!tab} />)}
     </Pane>
   )
 }

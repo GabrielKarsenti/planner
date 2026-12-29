@@ -47,7 +47,7 @@ export function WeekCalendar() {
 function DayHead({ day, first }: { day: string; first: string }) {
   const p = usePlanner(), info = p.info(day), past = day < p.today, maybe = pending(info), { setNodeRef, isOver } = useDroppable({ id: `day|${day}` })
   // a deadline is named here only when nothing on the calendar comes before it
-  const due = p.live.filter(i => i.due === day && i.day !== day && !(i.time && i.day < day) && ![...p.hints.on].some(([d, hs]) => d <= day && hs.some(h => h.item.id === i.id)))
+  const due = p.live.filter(i => i.due === day && i.status !== 'Tentative' && i.day !== day && !(i.time && i.day < day) && ![...p.hints.on].some(([d, hs]) => d <= day && hs.some(h => h.item.id === i.id)))
   return (
     <div ref={setNodeRef} data-today={day === p.today || undefined} data-past={past || undefined} data-over={isOver || undefined}>
       <h2><span>{format(at(day), 'EEE')}</span> <b>{format(at(day), 'd')}</b></h2>

@@ -2,7 +2,7 @@ import type { Row } from './lib/compose'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { cardsIn, columnOf, placeBetween, statusFor, type Column } from './lib/board'
-import { dayInfo, late, readEvents, suggest, type DayInfo, type Hint } from './lib/busy'
+import { AHEAD, dayInfo, late, readEvents, suggest, type DayInfo, type Hint, type List } from './lib/busy'
 import { clock, dayLabel, fromMin, iso, isDate, monthAfter, plus, short } from './lib/dates'
 import { busyWith, MOST, WHO } from './lib/sent'
 import { type Area, type Draft, type Ev, type Item, type Op, type Reply, shortName, type State, type Tab } from './lib/types'
@@ -194,8 +194,14 @@ function usePlannerState() {
     if (accepted !== i.accepted) changes.accepted = accepted
     if (!Object.keys(changes).length) return
     const when = to ? dayLabel(to, iso(new Date())) : ''
-    change([{ op: 'update', id: i.id, changes }], when ? `Moved “${shortName(i)}” to ${/^(Today|Tomorrow|Yesterday|This week)$/.test(when) ? when.toLowerCase() : when}` : `“${shortName(i)}” has no day now`)
-  }, [change])
+    change([{ op: 'update', id: i.id, changes }], when ? `Moved “${shortName(i)}” to ${/^(Today|Tomorrow|Yesterday|This week)$/.test(when) ? when.toLowerCase() : when}${isDate(to) && !(time ?? i.time) && to > plus(today, AHEAD) ? '. It waits on the left until it’s three days away' : ''}` : `“${shortName(i)}” has no day now`)
+  }, [change, today])
+  /** Takes a task off the calendar, or out of another list, and puts it in one of the three lists. */
+  const shelve = useCallback((i: Item, to: List) => {
+    const status = to === 'To do soon' ? (['Later', 'Tentative'].includes(i.status) ? statusFor(i, 'To do') : i.status) : to === 'To do later' ? 'Later' : 'Tentative'
+    const back = to === 'To do soon' && !!i.due && i.due <= plus(today, AHEAD) // a deadline this close is always planned
+    change([{ op: 'update', id: i.id, changes: { ...(status !== i.status && { status }), ...(i.day && { day: '' }), ...(i.time && { time: '' }), ...(i.accepted && { accepted: '' }) } }], back ? `“${shortName(i)}” is due soon, so the planner still suggests a time` : `Moved “${shortName(i)}” to ${to}`)
+  }, [change, today])
   /** Turns suggested times into real ones. A repeating plan keeps its day, and every round gets the time. */
   const keep = useCallback((hs: Hint[]) => {
     const once = hs.filter((h, n) => hs.findIndex(x => x.item.id === h.item.id) === n), [h] = once
@@ -223,7 +229,7 @@ function usePlannerState() {
   const sort = useCallback((text: string) => api<{ by: 'model' | 'rules'; items: { words: string; area: string; minutes: number }[] }>('/api/sort', { text }), [])
 
   if (!state || !derived) return { ready: false as const, lost, load }
-  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, span, setSpan, step, today, now, editing, edit: setEditing, writing, setWriting, spoken, setSpoken, voice, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, move, keep, undoMoves, hints: derived.hints, send, sendAll, picked, setPicked, pick, tap, menu, openMenu, menuFor, reply, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
+  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, span, setSpan, step, today, now, editing, edit: setEditing, writing, setWriting, spoken, setSpoken, voice, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, move, shelve, keep, undoMoves, hints: derived.hints, send, sendAll, picked, setPicked, pick, tap, menu, openMenu, menuFor, reply, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
 }
 export type Planner = Extract<ReturnType<typeof usePlannerState>, { ready: true }>
 const Ctx = createContext<Planner | null>(null)

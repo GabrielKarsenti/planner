@@ -28,7 +28,7 @@ export function Month({ days, month }: { days: string[]; month: string }) {
 
 function Cell({ day, fit, other }: { day: string; fit: number; other: boolean }) {
   const p = usePlanner(), info = p.info(day), { setNodeRef, isOver } = useDroppable({ id: `cell|${day}` })
-  const due = p.live.filter(i => i.due === day && i.day !== day && !info.hints.some(h => h.item.id === i.id))
+  const due = p.live.filter(i => i.due === day && i.status !== 'Tentative' && i.day !== day && !info.hints.some(h => h.item.id === i.id))
   const lines = [
     ...info.allDay.map(ev => <EventLine key={`all-${ev.id}`} ev={ev} day={day} />),
     ...due.map(i => <button key={`due-${i.id}`} className="line-item due-line" data-p={hueOf(i)} data-late={day <= p.today || undefined} title={`${i.title} is due`} onContextMenu={p.menuFor({ item: i })} onClick={e => p.tap(i, e)}><Flag size={10} /><span>{shortName(i)}</span></button>),

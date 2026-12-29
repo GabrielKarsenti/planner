@@ -37,17 +37,17 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
   const on = !!f.accepted && isDate(f.day) && !!f.time
   /** When it would go on the calendar: the day and time picked here, or the free time the planner finds for it. */
   const slot = useMemo(() => {
-    if (on || f.status === 'Done') return null
+    if (on || f.status === 'Done' || f.status === 'Tentative') return null
     if (isDate(f.day) && f.time && (f.repeat || f.day >= p.today)) return { day: f.day, time: f.time }
-    const id = item?.id ?? 'new', me = { ...(item ?? { id, kind: 'plan' }), ...f, id, time: '', day: isDate(f.day) ? f.day : isDate(f.due) ? '' : p.today } as Item
-    const h = [...suggest([...p.items.filter(i => i.id !== id), me], p.events, p.state.settings, p.today, p.now).on.values()].flat().find(h => h.item === me && !h.again)
+    const id = item?.id ?? 'new', me = { ...(item ?? { id, kind: 'plan' }), ...f, id, status: 'To do', time: '', day: isDate(f.day) ? f.day : isDate(f.due) ? '' : p.today } as Item
+    const h = [...suggest([...p.items.filter(i => i.id !== id), me], p.events, p.state.settings, p.today, p.now, 60).on.values()].flat().find(h => h.item === me && !h.again)
     return h ? { day: h.day, time: fromMin(h.from) } : null
   }, [on, f, item, p.items, p.events, p.state.settings, p.today, p.now])
   const says = (s: { day: string; time: string }) => `${dayLabel(s.day, p.today)} at ${clock(s.time)}`
   const accept = async () => {
     if (!slot || !f.title.trim()) return
     // a repeating plan keeps its own day, so its rounds don't drift
-    if (await keep({ ...(f.repeat && isDate(f.day) ? {} : { day: slot.day }), time: slot.time, accepted: 'yes' }, `“${item ? shortName({ ...item, ...f }) : f.title}” is on your calendar`)) p.edit(null)
+    if (await keep({ ...(f.repeat && isDate(f.day) ? {} : { day: slot.day }), time: slot.time, accepted: 'yes', ...(f.status === 'Later' && { status: open ? 'Needs me' : 'To do' }) }, `“${item ? shortName({ ...item, ...f }) : f.title}” is on your calendar`)) p.edit(null)
   }
   /** What's typed here is saved first, so it goes along. A new name gives the note a new id. */
   const send = async (to: 'claude' | 'swoop') => {
@@ -63,7 +63,7 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
         <Dialog.Close className="sq" aria-label="Close"><X size={18} /></Dialog.Close></header>
       <div className="sheet-body">
         {open ? <h2 className="big-title">{topic(f)}</h2> : <textarea className="big-title" aria-label="Name" placeholder="What needs doing?" rows={1} autoFocus={!item} value={f.title} onChange={e => set({ title: e.target.value.replace(/\n/g, ' ') })} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />}
-        <fieldset className="choice"><legend>Status</legend><div>{[open ? 'Needs me' : 'To do', 'In progress', 'Later', 'Done'].map(s => <label key={s}><input type="radio" name="status" checked={f.status === s} onChange={() => set({ status: s })} /><span>{s}</span></label>)}</div></fieldset>
+        <fieldset className="choice"><legend>Status</legend><div>{[open ? 'Needs me' : 'To do', 'In progress', 'Later', 'Tentative', 'Done'].map(s => <label key={s}><input type="radio" name="status" checked={f.status === s} onChange={() => set({ status: s })} /><span>{s}</span></label>)}</div></fieldset>
         {open && <label className="line"><span>What to do</span><textarea rows={3} value={f.next} onChange={e => set({ next: e.target.value })} /></label>}
         {!open && f.next && <p className="asked">{f.next}</p>}
         {item && start.status !== 'Done' && f.status !== 'Done' && <SendOff id={item.id} ready={!!f.title.trim()} onSend={send} />}

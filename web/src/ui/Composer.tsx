@@ -2,10 +2,10 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { format } from 'date-fns'
 import { ArrowLeft, Search, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { daysFrom, lightest } from '../lib/busy'
+import { AHEAD, daysFrom, soonest } from '../lib/busy'
 import { hueOf } from '../lib/color'
 import { change, edits, fill, fromItem, NOTHING, placeOf, type Pick, type Row } from '../lib/compose'
-import { at, dayLabel, dueLabel, isDate, plus } from '../lib/dates'
+import { at, dayLabel, dueLabel, isDate } from '../lib/dates'
 import { checkModel, land, resolve, splitRough } from '../lib/parse'
 import { AREAS, EVERY, shortName, type Area, type Op } from '../lib/types'
 import { usePlanner } from '../store'
@@ -50,7 +50,7 @@ function Composer() {
     const extra = new Map<string, number>() // days fill up as this batch is placed
     const fresh = parts.flatMap(i => resolve(i.words, new Date(), p.state.names, { ...i, minutes: pick.minutes ?? i.minutes }).map(d => land(d, i.words, p.state.names, pick.place === undefined ? here : undefined)))
     return fill([...ticked.map(fromItem), ...fresh], pick, p.today, (due, minutes) => {
-      const day = due && due <= p.today ? p.today : lightest(p.today, due || plus(p.today, 6), d => p.info(d).open - (extra.get(d) ?? 0), minutes)
+      const day = due && due <= p.today ? p.today : soonest(p.today, due, d => p.info(d).open - (extra.get(d) ?? 0), minutes)
       extra.set(day, (extra.get(day) ?? 0) + minutes)
       return day
     })
@@ -134,7 +134,7 @@ function Composer() {
                 <DueButton value={d.due} onChange={due => set(i, { due })} />
               </div>
               {d.due && isDate(d.day) && d.day > d.due && <p data-late>This day is after the deadline.</p>}
-              {(d.item || d.repeat || d.notes || d.picked) && <p>{[d.item && `Already in ${d.project || d.area}`, d.repeat && EVERY[d.repeat], d.notes, d.picked && (d.due ? 'Put on your most open day before it’s due' : 'Put on your most open day this week')].filter(Boolean).join('. ')}</p>}
+              {(d.item || d.repeat || d.notes || d.picked) && <p>{[d.item && `Already in ${d.project || d.area}`, d.repeat && EVERY[d.repeat], d.notes, d.picked && (d.day ? 'Put on your most open day soon' : 'No room in the next three days, so it waits in To do soon')].filter(Boolean).join('. ')}</p>}
             </li>))}
           </ul>
           <button ref={add} className="btn full" disabled={!rows.length || rows.some(d => !d.title.trim())} onClick={save}>{rows.some(r => r.item) ? 'Plan' : 'Add'} {rows.length === 1 ? 'this task' : `${rows.length} tasks`} <kbd>⌘</kbd><kbd>↵</kbd></button>
@@ -142,7 +142,7 @@ function Composer() {
       </section>
       <aside className="panel">
         <h2>Pick a day</h2>
-        <ul className="ahead">{daysFrom(p.today, 7).map(d => { const info = p.info(d), n = load(d); return <li key={d}><button aria-pressed={now.day === d} onClick={() => choose({ day: now.day === d && !rows ? '' : d })}><span className="ahead-top"><b>{d === p.today ? 'Today' : format(at(d), 'EEEE')}</b><span data-over={info.over > 0 || undefined}>{n > 0 && <em>+{n}</em>}{freeWords(info)}</span></span><Fill info={info} /></button></li> })}</ul>
+        <ul className="ahead">{daysFrom(p.today, AHEAD + 1).map(d => { const info = p.info(d), n = load(d); return <li key={d}><button aria-pressed={now.day === d} onClick={() => choose({ day: now.day === d && !rows ? '' : d })}><span className="ahead-top"><b>{d === p.today ? 'Today' : format(at(d), 'EEEE')}</b><span data-over={info.over > 0 || undefined}>{n > 0 && <em>+{n}</em>}{freeWords(info)}</span></span><Fill info={info} /></button></li> })}</ul>
       </aside>
     </div>
   )

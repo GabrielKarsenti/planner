@@ -3,6 +3,7 @@ import { memo, useEffect, useRef, useState, type ContextType } from 'react'
 import { Toaster } from 'sonner'
 import { fromMin } from './lib/dates'
 import type { Column } from './lib/board'
+import { listOf, type List } from './lib/busy'
 import { hueOf, paint } from './lib/color'
 import { shortName, type Ev, type Item } from './lib/types'
 import { PlannerProvider, usePlanner } from './store'
@@ -34,7 +35,8 @@ const Screen = memo(function Screen() {
 const over: CollisionDetection = a => {
   if (!a.pointerCoordinates) return rectIntersection(a)
   const r = document.querySelector('.timeline')?.getBoundingClientRect(), y = a.pointerCoordinates.y, inGrid = !!r && y >= r.top && y <= r.bottom
-  return pointerWithin(a).filter(h => inGrid === String(h.id).startsWith('time|') || String(h.id).startsWith('off|'))
+  const hits = pointerWithin(a).filter(h => inGrid === String(h.id).startsWith('time|') || /^(off|list)\|/.test(String(h.id))), list = hits.filter(h => String(h.id).startsWith('list|'))
+  return list.length ? list : hits
 }
 
 interface Dragged { item?: Item; ev?: Ev; onCalendar?: boolean }
@@ -103,6 +105,7 @@ function Shell() {
         if (s) p.move(data.item, s.day, fromMin(s.minute))
         else if (kind === 'cell') p.move(data.item, day) // another day of the month, same time
         else if (kind === 'day') p.move(data.item, day, '') // the top of a day: any time that day
+        else if (kind === 'list') { if (data.onCalendar || listOf(data.item, p.today) !== day) p.shelve(data.item, day as List) }
         else if (kind === 'off' && data.onCalendar) p.move(data.item, day, '') // back onto the list
       }}>
       <SlotContext value={slot}><AimContext value={target}>

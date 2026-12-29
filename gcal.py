@@ -1,10 +1,10 @@
 """Keeps Google Calendar in step with the planner.
 
-Every plan with a day has one matching event. Only the Planner app may touch the Mac's calendar, so changes are left as small files in
+A plan gets an event once the owner accepts its day and time in the planner, and never an all-day one. Only the Planner app may touch the Mac's calendar, so changes are left as small files in
 "edits/in" and the app answers in "edits/out". The Mac then sends them to Google by itself. google.json remembers which event belongs to which plan.
 """
 import json, os, re, secrets, subprocess, threading, time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 DAY = re.compile(r"\d{4}-\d\d-\d\d")
 WHEN = re.compile(r"\d{4}-\d\d-\d\dT([01]\d|2[0-3]):[0-5]\d")
@@ -14,7 +14,7 @@ KEYS = ("title", "day", "time", "minutes", "repeat")
 class Google:
     def __init__(self, vault, data, helper, lock, settings, step, bad, write):
         self.vault, self.data, self.helper, self.lock, self.settings, self.step, self.bad, self.write = vault, data, helper, lock, settings, step, bad, write
-        self.wake, self.one, self.problem = threading.Event(), threading.Lock(), ""
+        self.wake, self.one, self.problem = threading.Event(), threading.Lock(), ""; self.waited = 0
         self.map = self.load("google.json", {})
 
     def load(self, name, default):
@@ -51,7 +51,7 @@ class Google:
 
     # ----- plans to events -----
     def want(self, i, old):
-        if not DAY.fullmatch(i["day"]) or i.get("split"): return None
+        if not (i.get("accepted") and i["time"] and DAY.fullmatch(i["day"])) or i.get("split"): return None  # nothing goes on the calendar until he accepts it
         minutes = old["minutes"] if i["guessed"] and old else i["minutes"] or 30  # a guess that drifts a little isn't a change
         return {"title": i["next"].rstrip(".") if i["kind"] == "open" and i["next"] else i["title"], "day": i["day"], "time": i["time"], "minutes": minutes, "repeat": i["repeat"]}
 
@@ -81,6 +81,7 @@ class Google:
             a, z = (datetime.fromisoformat(e[k].replace("Z", "+00:00")).astimezone() for k in ("start", "end"))
             now = {"title": e["title"], "day": a.date().isoformat(), "time": "" if e["allDay"] else a.strftime("%H:%M"), "minutes": old["minutes"] if e["allDay"] else max(5, min(1440, round((z - a).total_seconds() / 60)))}
             if all(now[k] == old[k] for k in now): continue
+            if e["allDay"] and old["time"]: self.map[key] = {**old, "time": ""}; self.save(); continue  # tasks are never all-day, so it gets its time back
             with self.lock:
                 try: item = self.vault.read(*self.vault.find(key))
                 except (ValueError, OSError): continue
@@ -92,6 +93,16 @@ class Google:
                     if new != key: self.vault.renamed({key: new}); key = new
                 self.map[key] = {**self.map[key], **now}
             self.save()
+
+    def caught_up(self):
+        """Takes in what he moved in Google before the day is planned, so his move wins. False while the copy is too old to know."""
+        cal = self.load("calendar.json", {})
+        if not self.map or cal.get("status") != "ok": return True
+        old = (datetime.now(timezone.utc) - datetime.fromisoformat(cal.get("copied", "2000-01-01T00:00:00Z").replace("Z", "+00:00"))).total_seconds() > 420  # it is copied every five minutes
+        self.waited = self.waited + 1 if old else 0
+        if old: return self.waited > 10  # the calendar isn't being copied at all, so don't wait for it forever
+        with self.one: self.moved_in_google(cal["events"])
+        return True
 
     def sync(self):
         """Makes, moves and removes events until they match the plans. Nothing happens when they already do."""

@@ -22,10 +22,26 @@ if CommandLine.arguments.contains("--model") { await runModel(); exit(0) }
 }
 @Generable struct Plans { @Guide(description: "One entry for each separate plan in the text, in order") var plans: [Plan] }
 
+@Generable struct Rank {
+    @Guide(description: "What goes wrong if the student never gets to this, in under ten words") var harm: String
+    @Guide(description: "1 nothing much, 2 a small annoyance, 3 slows down a project, 4 hurts someone waiting or a class, 5 loses money, a class place, a job or a legal right", .range(1...5)) var importance: Int
+}
+
+/// How much one task matters, for the planner's daily tidying.
+func rank(_ task: String) async -> [[String: Any]] {
+    let session = LanguageModelSession(instructions: "You help a college student decide which tasks matter most. Judge the one task you are given.")
+    let r = try? await session.respond(to: "Task: \(task)", generating: Rank.self, options: GenerationOptions(samplingMode: .greedy))
+    return r.map { [["importance": $0.content.importance]] } ?? []
+}
+
 func runModel() async {
     guard case .available = SystemLanguageModel.default.availability else { return }
     while let line = readLine() {
         guard let ask = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: String], let text = ask["text"], let key = ask["key"] else { continue }
+        if ask["do"] == "rank" {
+            if let d = try? JSONSerialization.data(withJSONObject: ["key": key, "items": await rank(text)] as [String: Any]) { print(String(decoding: d, as: UTF8.self)) }
+            continue
+        }
         let session = LanguageModelSession(instructions: """
         You turn a college student's quick notes into separate plans for a planner. Make one plan for each separate thing to do. Never invent a plan and never leave one out.
         Classes is for homework, studying, exams and professors. Internships is for applications, resumes, recruiters and interviews. Tutoring is for lessons the student teaches to others. \

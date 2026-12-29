@@ -10,6 +10,7 @@
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>PlannerFolder</key><string>~/Documents/Projects/Low Power Planner</string>
-<key>NSCalendarsFullAccessUsageDescription</key><string>Planner shows your events beside your plans, and saves the plans and changes you make to your calendar.</string>
+<key>NSMicrophoneUsageDescription</key><string>Planner listens while you talk about your week, after you press the voice button. The sound stays on this Mac.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key><string>Planner shows your events beside your plans, and saves the plans and changes you make to your calendar.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>

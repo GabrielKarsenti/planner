@@ -58,6 +58,21 @@ func runModel() async {
 
 // MARK: - Calendar
 
+/// Answering an invitation. Apple's own Calendar does this, but the public framework can only read the answer, so this asks for the same call by name and does nothing on a Mac without it.
+enum Reply {
+    static let codes = ["yes": EKParticipantStatus.accepted.rawValue, "no": EKParticipantStatus.declined.rawValue, "maybe": EKParticipantStatus.tentative.rawValue]
+    static func said(_ s: EKParticipantStatus) -> String { codes.first { $0.value == s.rawValue }?.key ?? "none" }
+    private static let may = NSSelectorFromString("allowsParticipationStatusModifications"), set = NSSelectorFromString("setParticipationStatus:")
+    static func allowed(_ e: EKEvent) -> Bool {
+        guard e.responds(to: may), e.responds(to: set), let f = e.method(for: may) else { return false }
+        return unsafeBitCast(f, to: (@convention(c) (AnyObject, Selector) -> Bool).self)(e, may)
+    }
+    static func send(_ e: EKEvent, _ status: Int) {
+        guard let f = e.method(for: set) else { return }
+        unsafeBitCast(f, to: (@convention(c) (AnyObject, Selector, Int) -> Void).self)(e, set, status)
+    }
+}
+
 @MainActor final class CalendarCopy {
     let store = EKEventStore(), file: URL
     private var waiting: Task<Void, Never>?
@@ -82,9 +97,9 @@ func runModel() async {
         let today = Calendar.current.startOfDay(for: .now), iso = ISO8601DateFormatter()
         let find = store.predicateForEvents(withStart: today.addingTimeInterval(-62 * 86400), end: today.addingTimeInterval(190 * 86400), calendars: cals)
         let events: [[String: Any]] = store.events(matching: find).filter { $0.status != .canceled }.map { e in
-            let me = e.attendees?.first { $0.isCurrentUser }
+            let me = e.attendees?.first { $0.isCurrentUser }, invited = me != nil && e.organizer?.isCurrentUser == false
             return ["ext": e.calendarItemExternalIdentifier ?? "", "can": e.calendar.allowsContentModifications && (e.organizer?.isCurrentUser ?? true), "repeats": e.hasRecurrenceRules || e.isDetached, "guests": (e.attendees ?? []).filter { !$0.isCurrentUser }.count, "id": "\(e.calendarItemIdentifier)/\(Int(e.startDate.timeIntervalSince1970))", "title": e.title ?? "Untitled", "start": iso.string(from: e.startDate), "end": iso.string(from: e.endDate),
-                    "allDay": e.isAllDay, "calendar": e.calendar.calendarIdentifier, "free": e.availability == .free, "declined": me?.participantStatus == .declined, "place": e.location ?? ""]
+                    "allDay": e.isAllDay, "calendar": e.calendar.calendarIdentifier, "free": e.availability == .free, "declined": me?.participantStatus == .declined, "reply": invited ? Reply.said(me!.participantStatus) : "", "canReply": invited && Reply.allowed(e), "place": e.location ?? ""]
         }
         save(["status": "ok", "copied": iso.string(from: .now), "events": events, "calendars": cals.map { c in
             let rgb = c.color.usingColorSpace(.sRGB) ?? .gray
@@ -118,6 +133,7 @@ func runModel() async {
             if let out = try? JSONSerialization.data(withJSONObject: answers) { try? out.write(to: folder.appendingPathComponent("edits/out/\(name)"), options: .atomic) }
         }
     }
+    private struct Closed: LocalizedError { var errorDescription: String? { "It can only be answered there." } }
     private struct Gone: LocalizedError { var errorDescription: String? { "It was moved or deleted there." } }
     private func time(_ op: [String: Any], _ key: String) -> Date? {
         let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd'T'HH:mm"
@@ -140,7 +156,7 @@ func runModel() async {
             return ["ok": true]
         }
         if found == nil {
-            if what == "update" && op["make"] == nil { throw Gone() }
+            if what == "reply" || what == "update" && op["make"] == nil { throw Gone() }
             guard let cal = (op["calendar"] as? String).flatMap({ store.calendar(withIdentifier: $0) }), cal.allowsContentModifications else { throw Gone() }
             found = EKEvent(eventStore: store); found!.calendar = cal
             if let notes = op["notes"] as? String { found!.notes = notes }
@@ -155,6 +171,12 @@ func runModel() async {
             if let rule { found!.recurrenceRules = [rule] }
         }
         let e = found!
+        if what == "reply" {
+            guard Reply.allowed(e), let to = Reply.codes[op["reply"] as? String ?? ""] else { throw Closed() }
+            Reply.send(e, to)
+            try store.save(e, span: .thisEvent, commit: true)
+            return ["ok": true]
+        }
         if let t = op["title"] as? String { e.title = t }
         if let p = op["place"] as? String { e.location = p }
         if let a = time(op, "start"), let z = time(op, "end") { e.isAllDay = op["allDay"] as? Bool ?? false; e.startDate = a; e.endDate = z }
@@ -236,6 +258,10 @@ func runModel() async {
     func webView(_: WKWebView, createWebViewWith _: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures _: WKWindowFeatures) -> WKWebView? {
         if let u = a.request.url, ["obsidian", "claude", "codex", "https"].contains(u.scheme) { NSWorkspace.shared.open(u) }
         return nil
+    }
+    /// Only the planner's own page may listen, and macOS still asks him the first time.
+    func webView(_: WKWebView, decideMediaCapturePermissionsFor o: WKSecurityOrigin, initiatedBy _: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
+        o.host == page.host && type == .microphone ? .grant : .deny
     }
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) { w.reload() }
 

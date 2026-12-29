@@ -1,82 +1,146 @@
+import * as Dialog from '@radix-ui/react-dialog'
 import { format } from 'date-fns'
-import { X } from 'lucide-react'
+import { ArrowLeft, Search, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { daysFrom, lightest } from '../lib/busy'
-import { at, isDate } from '../lib/dates'
-import { checkModel, resolve, splitRough } from '../lib/parse'
-import { AREAS, type Area, type Draft } from '../lib/types'
+import { change, edits, fill, fromItem, NOTHING, placeOf, type Pick, type Row } from '../lib/compose'
+import { at, dayLabel, dueLabel, isDate, plus } from '../lib/dates'
+import { checkModel, land, resolve, splitRough } from '../lib/parse'
+import { AREAS, EVERY, shortName, type Op } from '../lib/types'
 import { usePlanner } from '../store'
 import { Fill, freeWords } from './Bits'
 import { DayButton, DueButton, LengthSelect, TimeField } from './When'
 
-/** Plans go in as plain words. The Mac's own model sorts them and code works out the dates. */
-export function Composer() {
-  const p = usePlanner(), box = useRef<HTMLTextAreaElement>(null), add = useRef<HTMLButtonElement>(null), turn = useRef(0)
-  const [text, setText] = useState(() => sessionStorage.plans ?? ''), [drafts, setDrafts] = useState<Draft[] | null>(null), [wait, setWait] = useState(false), [note, setNote] = useState('')
+/** Opens over any page. Plans written on a class or project tab go there. */
+export function WritePlans() {
+  const p = usePlanner()
+  return (
+    <Dialog.Root open={p.writing} onOpenChange={p.setWriting}>
+      <Dialog.Portal><Dialog.Overlay className="veil" /><Dialog.Content className="sheet wide" aria-describedby={undefined} onEscapeKeyDown={e => { if (document.querySelector('.writing .sorted')) e.preventDefault() }}><Composer /></Dialog.Content></Dialog.Portal>
+    </Dialog.Root>
+  )
+}
 
-  const build = (parts: { words: string; area: string; minutes: number }[]) => {
+/** Any class, project or area, in one list. */
+function PlaceSelect({ value, blank, onChange }: { value: string; blank?: string; onChange: (v: string) => void }) {
+  const { names } = usePlanner().state, groups = [['Classes', names.courses.filter(c => !names.past?.includes(c))], ['Projects', names.projects], ['Lifestyle', names.lifestyle ?? []]] as const
+  const known = AREAS.some(a => value === `${a}|`) || groups.some(([a, l]) => l.some(n => value === `${a}|${n}`))
+  return (
+    <label className="area-pick" data-area={value.split('|')[0] || undefined}><i>#</i><select aria-label="Class or project" value={value} onChange={e => onChange(e.target.value)}>
+      {(blank || !value) && <option value="">{blank ?? 'Mixed'}</option>}
+      {value && !known && <option value={value}>{value.split('|')[1]}</option>}
+      <optgroup label="General">{AREAS.map(a => <option key={a} value={`${a}|`}>{a}</option>)}</optgroup>
+      {groups.map(([a, l]) => l.length > 0 && <optgroup key={a} label={a}>{l.map(n => <option key={n} value={`${a}|${n}`}>{n}</option>)}</optgroup>)}
+    </select></label>
+  )
+}
+
+/** Write new plans, pick tasks you already have, or both. Then check them and add them. */
+function Composer() {
+  const p = usePlanner(), here = p.here, box = useRef<HTMLTextAreaElement>(null), add = useRef<HTMLButtonElement>(null), turn = useRef(0)
+  const [text, setText] = useState(() => sessionStorage.plans ?? ''), [pick, setPick] = useState<Pick>(NOTHING), [had, setHad] = useState<string[]>([]), [find, setFind] = useState('')
+  const [rows, setRows] = useState<Row[] | null>(null), [on, setOn] = useState<number[]>([]), [wait, setWait] = useState(false), [note, setNote] = useState('')
+  const place = pick.place ?? (here ? placeOf(here) : '')
+
+  const yours = p.live.filter(i => i.status !== 'Done' && !i.time && !i.repeat).sort((a, b) => +(b.tab === here?.name) - +(a.tab === here?.name) || (a.due || '9').localeCompare(b.due || '9'))
+  const shown = yours.filter(i => `${shortName(i)} ${i.title} ${i.project}`.toLowerCase().includes(find.trim().toLowerCase())), ticked = yours.filter(i => had.includes(i.id))
+
+  const build = (parts: { words: string; area: string; minutes: number }[]): Row[] => {
     const extra = new Map<string, number>() // days fill up as this batch is placed
-    return parts.flatMap(i => resolve(i.words, new Date(), p.state.names, i)).map(d => {
-      if (d.due && !d.day) { d.day = lightest(p.today, d.due, day => p.info(day).open - (extra.get(day) ?? 0), d.minutes ?? 30); d.picked = true }
-      if (d.day) extra.set(d.day, (extra.get(d.day) ?? 0) + (d.minutes ?? 30))
-      return d
+    const fresh = parts.flatMap(i => resolve(i.words, new Date(), p.state.names, { ...i, minutes: pick.minutes ?? i.minutes }).map(d => land(d, i.words, p.state.names, pick.place === undefined ? here : undefined)))
+    return fill([...ticked.map(fromItem), ...fresh], pick, p.today, (due, minutes) => {
+      const day = due && due <= p.today ? p.today : lightest(p.today, due || plus(p.today, 6), d => p.info(d).open - (extra.get(d) ?? 0), minutes)
+      extra.set(day, (extra.get(day) ?? 0) + minutes)
+      return day
     })
   }
-  const clear = () => { turn.current++; setDrafts(null); setWait(false); setNote('') }
+  const back = () => { turn.current++; setRows(null); setOn([]); setWait(false); setNote(''); setTimeout(() => box.current?.focus(), 30) }
   const sort = async () => {
     const t = text.trim()
-    if (!t) return
+    if (!t && !ticked.length) return
     const mine = ++turn.current
-    setDrafts(build(splitRough(t).map(words => ({ words, area: '', minutes: 0 })))); setWait(true); setNote('')
+    setRows(build(splitRough(t).map(words => ({ words, area: '', minutes: 0 })))); setOn([]); setNote('')
+    if (!t) return void setTimeout(() => add.current?.focus(), 30)
+    setWait(true)
     try {
       const r = await p.sort(t)
       if (mine !== turn.current) return
-      if (r.by === 'model') setDrafts(build(checkModel(t, r.items))); else setNote('Apple’s model didn’t answer, so these were sorted by simple rules. Check them before you add them.')
+      if (r.by === 'model') setRows(build(checkModel(t, r.items))); else setNote('Apple’s model didn’t answer, so these were sorted by simple rules. Check them before you add them.')
     } catch (e) { if (mine === turn.current) setNote((e as Error).message) } finally { if (mine === turn.current) { setWait(false); setTimeout(() => add.current?.focus(), 30) } }
   }
   const save = async () => {
-    if (!drafts?.length) return
-    turn.current++
-    const n = drafts.length, ok = await p.change(drafts.map(({ picked: _, ...fields }) => ({ op: 'create', fields })), n === 1 ? `Added “${drafts[0].title}”` : `Added ${n} tasks`)
-    if (ok) { clear(); setText(''); box.current?.focus() }
+    if (!rows?.length || rows.some(r => !r.title.trim())) return
+    turn.current++; setWait(false)
+    const ops = rows.flatMap((r): Op[] => {
+      if (r.item) { const c = edits(r); return c ? [{ op: 'update', id: r.item.id, changes: c }] : [] }
+      const { picked: _, item: __, ...fields } = r
+      return [{ op: 'create', fields }]
+    })
+    const n = rows.length, one = rows[0], verb = rows.some(r => r.item) ? 'Planned' : 'Added'
+    if (!ops.length || await p.change(ops, n === 1 ? `${verb} “${one.item ? shortName(one.item) : one.title}”` : `${verb} ${n} tasks`)) { back(); setText(''); sessionStorage.plans = ''; p.setWriting(false) }
   }
-  const set = (i: number, c: Partial<Draft>) => { turn.current++; setWait(false); setDrafts(d => d!.map((x, n) => (n === i ? { ...x, ...c } : x))) }
+  // while checking, a pick changes the ticked rows, or all of them when none is ticked
+  const touch = (f: (r: Row[]) => Row[]) => { turn.current++; setWait(false); setRows(r => r && f(r)) }
+  const hit = (n: number) => !on.length || on.includes(n), set = (i: number, c: Partial<Pick>) => touch(r => change(r, n => n === i, c, p.today))
+  const choose = (c: Partial<Pick>) => (rows ? touch(r => change(r, hit, c, p.today)) : setPick(x => ({ ...x, ...c, ...(c.day !== undefined && !c.day && { time: '' }) })))
+  const same = <T,>(get: (r: Row) => T, none: T) => { const all = (rows ?? []).filter((_, n) => hit(n)).map(get); return all.length && all.every(v => v === all[0]) ? all[0] : none }
+  const now: Pick = rows ? { place: same(placeOf, ''), day: same(r => r.day, ''), time: same(r => r.time, ''), minutes: same(r => r.minutes, null), due: same(r => r.due, '') } : { ...pick, place }
 
   useEffect(() => { sessionStorage.plans = text }, [text])
   const keys = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape' && drafts) { clear(); box.current?.focus() }
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (drafts && !wait) save(); else if (!drafts) sort() }
+    if (!e.currentTarget.contains(e.target as Node)) return // a day or deadline list handles its own keys
+    if (e.key === 'Escape' && rows) { e.stopPropagation(); back() }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (rows) { if (!wait) save() } else sort() }
   }
-  const load = (day: string) => (drafts ?? []).filter(d => d.day === day).length
+  const load = (day: string) => (rows ?? []).filter(r => r.day === day && r.item?.day !== day).length
+  const pickers = <div className="draft-facts">
+    <PlaceSelect value={now.place!} blank={rows ? undefined : 'Sort for me'} onChange={place => choose({ place })} />
+    <DayButton value={now.day} onChange={day => choose({ day })} />
+    <TimeField value={now.time} onChange={time => choose({ time })} />
+    <LengthSelect value={now.minutes} onChange={minutes => choose({ minutes })} />
+    <DueButton value={now.due} onChange={due => choose({ due })} />
+  </div>
+  const count = splitRough(text).length + ticked.length
+
   return (
     <div className="page split writing" onKeyDown={keys}>
       <section className="list">
-        <div className="day-head"><h1>Write your plans</h1></div>
-        <p className="lead">Put down everything on your mind, in any order. This Mac sorts it into tasks with days, times and areas, and you check them before they’re added.</p>
-        <textarea ref={box} className="write" autoFocus rows={6} value={text} aria-label="Your plans" placeholder={'math homework due Friday, about 2 hours\ncall mom tomorrow at 6\ngym every Monday and Wednesday at 5pm\nfinish my resume sometime this week'} onChange={e => { setText(e.target.value); if (drafts) clear() }} />
-        {!drafts && <button className="btn full" disabled={!text.trim()} onClick={sort}>Sort my plans <kbd>⌘</kbd><kbd>↵</kbd></button>}
-        {drafts && <div className="sorted" data-wait={wait || undefined}>
-          <h2 role="status">{wait ? 'Sorting on this Mac. You can add these now, or wait a few seconds for a better sort.' : note || (drafts.length ? 'Check these, then add them.' : 'Nothing left to add.')}</h2>
-          <ul>{drafts.map((d, i) => (
-            <li key={i}>
-              <div className="draft-top"><input className="title-input" aria-label="Name" value={d.title} onChange={e => set(i, { title: e.target.value })} />
-                <button className="sq" aria-label={`Leave out ${d.title}`} onClick={() => { turn.current++; setWait(false); setDrafts(drafts.filter((_, n) => n !== i)) }}><X size={14} /></button></div>
+        <div className="day-head">{rows && <button className="sq" aria-label="Back to writing" onClick={back}><ArrowLeft size={16} /></button>}<Dialog.Title>{rows ? 'Check your plans' : here ? `Write plans for ${here.name}` : 'Write your plans'}</Dialog.Title><Dialog.Close className="sq" aria-label="Close"><X size={18} /></Dialog.Close></div>
+        {!rows ? <>
+          <textarea ref={box} className="write" autoFocus rows={4} value={text} aria-label="Your plans" placeholder={here ? 'finish the draft Friday, about 2 hours\nask for feedback tomorrow at 4' : 'math homework due Friday, about 2 hours\ncall mom tomorrow at 6\nfinish my resume sometime this week'} onChange={e => setText(e.target.value)} />
+          <h2>Choose for all of these</h2>
+          {pickers}
+          <p className="hush">A day or time you write in a plan is used instead.</p>
+          {yours.length > 0 && <>
+            <div className="yours-head"><h2>Or pick tasks you already have</h2><label className="search"><Search size={14} /><input aria-label="Find a task" placeholder="Find a task" value={find} onChange={e => setFind(e.target.value)} /></label></div>
+            <ul className="yours">{shown.map(i => <li key={i.id}><label><input type="checkbox" checked={had.includes(i.id)} onChange={() => setHad(h => (h.includes(i.id) ? h.filter(x => x !== i.id) : [...h, i.id]))} /><span>{shortName(i)}</span><small>{[i.project || i.area, i.due ? dueLabel(i.due, p.today) : i.day && dayLabel(i.day, p.today)].filter(Boolean).join(', ')}</small></label></li>)}{!shown.length && <li className="hush">No task matches “{find.trim()}”.</li>}</ul>
+          </>}
+          <button className="btn full" disabled={!count} onClick={sort}>{count > 1 ? `Check these ${count} plans` : 'Check this plan'} <kbd>⌘</kbd><kbd>↵</kbd></button>
+        </> : <div className="sorted" data-wait={wait || undefined}>
+          <p className="lead" role="status">{wait ? 'Sorting on this Mac. You can add these now, or wait a few seconds for a better sort.' : note || (rows.length ? 'Fix anything that looks wrong, then add them.' : 'Nothing left to add.')}</p>
+          {rows.length > 1 && <div className="bulk"><h2>{on.length ? `Change the ${on.length} selected` : `Change all ${rows.length}, or select some below`}</h2>{pickers}</div>}
+          <ul>{rows.map((d, i) => (
+            <li key={i} data-on={on.includes(i) || undefined}>
+              <div className="draft-top">{rows.length > 1 && <input type="checkbox" aria-label={`Select ${d.title}`} checked={on.includes(i)} onChange={() => setOn(o => (o.includes(i) ? o.filter(n => n !== i) : [...o, i]))} />}
+                {d.item ? <b className="title-input">{shortName(d.item)}</b> : <input className="title-input" aria-label="Name" value={d.title} onChange={e => touch(r => r.map((x, n) => (n === i ? { ...x, title: e.target.value } : x)))} />}
+                <button className="sq" aria-label={`Leave out ${d.title}`} onClick={() => { touch(r => r.filter((_, n) => n !== i)); setOn(o => o.filter(n => n !== i).map(n => (n > i ? n - 1 : n))) }}><X size={14} /></button></div>
               <div className="draft-facts">
-                <label className="area-pick" data-area={d.area}><i>#</i><select aria-label="Area" value={d.area} onChange={e => set(i, { area: e.target.value as Area, project: '' })}>{AREAS.map(a => <option key={a}>{a}</option>)}</select></label>
-                <DayButton value={d.day} onChange={day => set(i, { day, picked: false, ...(isDate(day) ? {} : { time: '' }) })} />
-                <TimeField value={d.time} onChange={time => set(i, { time, ...(time && !isDate(d.day) ? { day: p.today } : {}) })} />
+                {!d.item && <PlaceSelect value={placeOf(d)} onChange={place => set(i, { place })} />}
+                <DayButton value={d.day} onChange={day => set(i, { day })} />
+                <TimeField value={d.time} onChange={time => set(i, { time })} />
                 <LengthSelect value={d.minutes} onChange={minutes => set(i, { minutes })} />
                 <DueButton value={d.due} onChange={due => set(i, { due })} />
               </div>
-              {(d.project || d.repeat || d.notes || d.picked) && <p>{[d.project, d.repeat && { Daily: 'Every day', Weekdays: 'Every weekday', Weekly: 'Every week', Monthly: 'Every month' }[d.repeat], d.notes, d.picked && 'Put on your most open day before it’s due'].filter(Boolean).join('. ')}</p>}
+              {d.due && isDate(d.day) && d.day > d.due && <p data-late>This day is after the deadline.</p>}
+              {(d.item || d.repeat || d.notes || d.picked) && <p>{[d.item && `Already in ${d.project || d.area}`, d.repeat && EVERY[d.repeat], d.notes, d.picked && (d.due ? 'Put on your most open day before it’s due' : 'Put on your most open day this week')].filter(Boolean).join('. ')}</p>}
             </li>))}
           </ul>
-          <button ref={add} className="btn full" disabled={!drafts.length || drafts.some(d => !d.title.trim())} onClick={save}>{drafts.length === 1 ? 'Add this task' : `Add ${drafts.length} tasks`} <kbd>⌘</kbd><kbd>↵</kbd></button>
+          <button ref={add} className="btn full" disabled={!rows.length || rows.some(d => !d.title.trim())} onClick={save}>{rows.some(r => r.item) ? 'Plan' : 'Add'} {rows.length === 1 ? 'this task' : `${rows.length} tasks`} <kbd>⌘</kbd><kbd>↵</kbd></button>
         </div>}
       </section>
       <aside className="panel">
-        <h2>Your next seven days</h2>
-        <ul className="ahead">{daysFrom(p.today, 7).map(d => { const info = p.info(d), n = load(d); return <li key={d} data-new={n > 0 || undefined}><button onClick={() => { p.go('week', d) }}><b>{d === p.today ? 'Today' : format(at(d), 'EEEE')}</b><span data-over={info.over > 0 || undefined}>{n > 0 && <em>+{n}</em>}{freeWords(info)}</span></button><Fill info={info} /></li> })}</ul>
+        <h2>Pick a day</h2>
+        <ul className="ahead">{daysFrom(p.today, 7).map(d => { const info = p.info(d), n = load(d); return <li key={d}><button aria-pressed={now.day === d} onClick={() => choose({ day: now.day === d && !rows ? '' : d })}><span className="ahead-top"><b>{d === p.today ? 'Today' : format(at(d), 'EEEE')}</b><span data-over={info.over > 0 || undefined}>{n > 0 && <em>+{n}</em>}{freeWords(info)}</span></span><Fill info={info} /></button></li> })}</ul>
       </aside>
     </div>
   )

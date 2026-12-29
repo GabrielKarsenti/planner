@@ -35,7 +35,16 @@ export function findProject(s: string, names: Names): { project: string; area?: 
   }
   if (names.students.some(n => new RegExp(`\\b${n}(?:'?s|’s)?\\b`, 'i').test(s))) return { project: '', area: 'Tutoring' }
   const hit = [...names.projects].sort((a, b) => b.length - a.length).find(p => new RegExp(`\\b${p.replace(/[^\w\s]/g, '\\$&')}\\b`, 'i').test(s))
-  return hit ? { project: hit, area: 'Projects' } : { project: '' }
+  if (hit) return { project: hit, area: 'Projects' }
+  const life = names.lifestyle?.find(n => new RegExp(`\\b${n.replace(/[^\w\s]/g, '\\$&')}\\b`, 'i').test(s)) ?? (GYM.test(s) ? names.lifestyle?.find(n => n === 'Gym') : undefined)
+  return life ? { project: life, area: 'Lifestyle' } : { project: '' }
+}
+const GYM = /\b(gym|work\s?outs?|lifting|cardio|leg day|(?:upper|lower)[ -]body)\b/i
+
+/** Plans written on a class or project tab go there, unless their words name another place. */
+export function land(d: Draft, words: string, names: Names, to?: { area: Area; project: string }): Draft {
+  if (!to || d.project) return d
+  return (findProject(words, names).area ?? certainArea(words) ?? to.area) === to.area ? { ...d, area: to.area, project: to.project } : d
 }
 
 /** Words that settle the area on their own, whatever the model says. */
@@ -43,6 +52,7 @@ function certainArea(s: string): Area | undefined {
   if (/\b(tutor(?:ing)?|isee)\b/i.test(s)) return 'Tutoring'
   if (/\b(internships?|resume|résumé|cover letter|recruiter|linkedin)\b/i.test(s)) return 'Internships'
   if (/\b(homework|hw|problem set|pset|midterm|recitation|lab report)\b/i.test(s)) return 'Classes'
+  if (GYM.test(s)) return 'Lifestyle'
 }
 
 export function guessArea(s: string): Area {
@@ -50,6 +60,7 @@ export function guessArea(s: string): Area {
   if (/\b(intern\w*|resume|résumé|cover letter|recruiter|interview|applications?|apply|career|linkedin)\b/i.test(s)) return 'Internships'
   if (/\b(homework|hw|problem set|pset|exam|midterm|final|quiz|essay|lecture|professor|lab report|study|textbook|recitation|class|register)\b/i.test(s)) return 'Classes'
   if (/\b(code|app|website|firmware|cad|prototype|github|deploy|bug|demo)\b/i.test(s)) return 'Projects'
+  if (GYM.test(s) || /\b(yoga|tennis|jog|swim|meal prep)\b/i.test(s)) return 'Lifestyle'
   return 'Personal'
 }
 
@@ -65,6 +76,7 @@ export function resolve(words: string, ref: Date, names: Names, hint: { area?: s
   const each = cut(new RegExp(`\\b(?:on\\s+)?(?:every|each)\\s+(${list})\\b`, 'i')) ?? cut(new RegExp(`\\bon\\s+((?:${DAYS.join('s|')}s)(?:(?:\\s*,\\s*|\\s+and\\s+)(?:${DAYS.join('s|')}s))*)\\b`, 'i'))
   if (each) { repeat = 'Weekly'; weekly = [...new Set(each[1].match(new RegExp(DAY, 'gi'))!.map(dayIndex))] }
   else if (cut(/\b(?:every|each)\s+weekday\b|\bon weekdays\b/i)) repeat = 'Weekdays'
+  else if (cut(/\bevery\s+(?:3|three)\s+days\b|\bevery\s+(?:third|3rd)\s+day\b/i)) repeat = 'Every 3 days'
   else if (cut(/\b(?:every\s?day|each day|daily)\b/i)) repeat = 'Daily'
   else if (cut(/\b(?:every|each) week\b|\bweekly\b/i)) repeat = 'Weekly'
   else if (cut(/\b(?:every|each) month\b|\bmonthly\b/i)) repeat = 'Monthly'

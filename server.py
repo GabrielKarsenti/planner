@@ -5,7 +5,7 @@ Usage: python3 server.py [--vault FOLDER] [--port 8015] [--data FOLDER] [--helpe
 """
 import argparse, calendar, gzip, hashlib, json, mimetypes, os, re, secrets, subprocess, threading, time, urllib.parse
 from collections import OrderedDict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty, Queue
@@ -27,7 +27,7 @@ REPEATS = ["", "Daily", "Every 3 days", "Weekdays", "Weekly", "Monthly"]
 SIZES = {"Small": 30, "Medium": 90, "Big": 180}
 FOLDERS = {"plan": "Open Work/Planner Items", "open": "Open Work/Open Items"}
 TYPES = {"plan": "plan-item", "open": "open-item"}
-PLAN_KEYS = ["title", "status", "area", "project", "day", "time", "accepted", "minutes", "due", "repeat", "done", "took", "took_by", "source", "chat", "next", "part_of"]
+PLAN_KEYS = ["title", "status", "area", "project", "day", "time", "accepted", "minutes", "due", "repeat", "done", "ended", "took", "took_by", "source", "chat", "next", "part_of"]
 LOCK = threading.RLock()
 
 
@@ -58,7 +58,7 @@ def fields(head):
 def scalar(key, value):
     if value in (None, ""): return ""
     s = str(value)
-    if key in ("title", "next", "time", "project", "chat", "part_of"): return " " + json.dumps(s, ensure_ascii=False)
+    if key in ("title", "next", "time", "ended", "project", "chat", "part_of"): return " " + json.dumps(s, ensure_ascii=False)
     return " " + s
 
 def with_fields(text, changes):
@@ -84,6 +84,31 @@ def write(path, data, like=None):
 def label(project):
     m = re.fullmatch(r"\[\[([^\]|]+)(?:\|([^\]]+))?\]\]", project or "")
     return (m[2] or m[1]) if m else (project or "")
+
+# Each time a repeating plan was finished is a line in its own note, newest first, because the plan itself moves on to its next day.
+SESSION = re.compile(r"^- (\d{4}-\d\d-\d\d), (\d{1,2}:\d\d [AP]M) to (\d{1,2}:\d\d [AP]M)[ \t]*$", re.M)
+CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+
+def said(t): return datetime.strptime(t, "%H:%M").strftime("%I:%M %p").lstrip("0")
+
+def session(done, ended, took):
+    """A finished round as a line. It ends when he said so, and starts as long before that as it took."""
+    end = datetime.strptime(ended, "%H:%M"); start = max(end - timedelta(minutes=took), end.replace(hour=0, minute=0))
+    return f"- {done}, {said(start.strftime('%H:%M'))} to {said(ended)}"
+
+def sessions(body):
+    out = []
+    for m in SESSION.finditer(body):
+        try: a, z, _ = *(datetime.strptime(x, "%I:%M %p") for x in m.group(2, 3)), date.fromisoformat(m[1])
+        except ValueError: continue
+        out.append({"done": m[1], "ended": z.strftime("%H:%M"), "took": max(1, int((z - a).total_seconds() // 60))})
+    return out[:60]
+
+def with_session(body, line):
+    """Adds the line on top of the note's “Done” list, starting the list when there isn't one."""
+    m = re.search(r"^## Done[ \t]*\n+", body, re.M)
+    if m: return body[:m.end()] + line + "\n" + body[m.end():]
+    return (body.rstrip() + "\n" if body.strip() else "") + f"\n## Done\n\n{line}\n"
 
 DEFAULTS = {"Classes": 90, "Internships": 45, "Tutoring": 30, "Projects": 60, "Lifestyle": 60, "Personal": 30}
 words = lambda title: {w for w in re.findall(r"[a-z]{3,}", title.lower()) if w not in {"the", "and", "for", "with", "from", "that", "this", "into", "due"}}
@@ -175,7 +200,8 @@ class Vault:
             "accepted": "yes" if f.get("accepted") == "yes" else "", "next": f.get("next", ""), "chat": f.get("chat", "") if re.match(r"(claude|codex|https):", f.get("chat", "")) else "",
             "notes": body.strip(), "path": str(path), "source": f.get("source", "") if kind == "plan" else "", "partOf": label(f.get("part_of")) if kind == "plan" else "",
             "done": (f.get("done", "") if kind == "plan" or re.fullmatch(r"\d{4}-\d\d-\d\d", f.get("done", "")) else date.fromtimestamp(st.st_mtime).isoformat()) if kind == "plan" or status == "Done" else "",
-            "took": int(f["took"]) if re.fullmatch(r"[1-9]\d{0,3}", f.get("took", "")) else None, "tookGuess": f.get("took_by") == "estimate", "guessed": False, "saved": int(st.st_mtime * 1000),
+            "took": int(f["took"]) if re.fullmatch(r"[1-9]\d{0,3}", f.get("took", "")) else None, "tookGuess": f.get("took_by") == "estimate", "guessed": False,
+            "ended": f.get("ended", "") if status == "Done" and CLOCK.fullmatch(f.get("ended", "")) else "", "log": sessions(body) if kind == "plan" and f.get("repeat") else [], "saved": int(st.st_mtime * 1000),
         }
 
     def items(self):
@@ -201,8 +227,8 @@ class Vault:
 
     # ----- checks -----
     def clean(self, kind, c):
-        allowed = {"plan": {"title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "notes", "next", "chat", "done", "took", "took_by", "part_of", "accepted"},
-                   "open": {"status", "next", "day", "time", "size", "minutes", "due", "chat", "done", "took", "took_by", "accepted"}}[kind]
+        allowed = {"plan": {"title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "notes", "next", "chat", "done", "ended", "took", "took_by", "part_of", "accepted"},
+                   "open": {"status", "next", "day", "time", "size", "minutes", "due", "chat", "done", "ended", "took", "took_by", "accepted"}}[kind]
         out = {}
         for k, v in c.items():
             if k not in allowed: raise Bad(f"“{k}” can't be changed here.")
@@ -219,7 +245,7 @@ class Vault:
                 except ValueError: ok = False
                 if not ok: raise Bad("That isn't a real date.")
                 if k == "done" and v > date.today().isoformat(): raise Bad("The finish date can't be in the future.")
-            elif k == "time" and v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v): raise Bad("That isn't a real time.")
+            elif k in ("time", "ended") and v and not CLOCK.fullmatch(v): raise Bad("That isn't a real time.")
             elif k == "status" and v not in STATUS[kind]: raise Bad("That status isn't one the planner uses.")
             elif k == "area" and v not in AREAS: raise Bad("That area isn't one the planner uses.")
             elif k == "repeat" and v not in REPEATS: raise Bad("That repeat isn't one the planner uses.")
@@ -264,7 +290,7 @@ class Vault:
             if k == "done":
                 if c.get("status") == "Done": lines.append(f"done: {c.get('done') or date.today().isoformat()}\n")
                 continue
-            if k in ("chat", "took", "took_by", "next", "part_of", "accepted") and not v: continue
+            if k in ("chat", "ended", "took", "took_by", "next", "part_of", "accepted") and not v: continue
             if k == "source":
                 if source: lines.append(f"source: {source}\n")
                 continue
@@ -299,37 +325,55 @@ class Vault:
             target = self.free_name(title, path)
             if target.stem != title or "title" in fields(split(text)[0] or ""): c["title"] = "" if target.stem == title else title
         if "project" in c: c["project"] = self.link(c["project"])
-        has, picked = fields(split(text)[0] or ""), bool(c.get("done"))
+        has, picked = fields(split(text)[0] or ""), bool(c.get("done") or c.get("ended"))
         self.settle(kind, c, has)
         if kind == "open" and c.get("day") == "": c["day"] = "Not planned"
-        if "status" in c: c["done"] = (c.get("done") or date.today().isoformat()) if c["status"] == "Done" else ""
+        if "status" in c: c["done"] = (c.get("done") or date.today().isoformat()) if c["status"] == "Done" else ""; c["ended"] = c.get("ended", "") if c["status"] == "Done" else ""
+        elif c.get("ended") and kind == "open" and not has.get("done"): c["done"] = self.read(kind, path)["done"]  # a time needs its day next to it
         self.check_accepted(c, has)
         if "took" in c: c.setdefault("took_by", "")  # a time typed into the planner is his own, not an estimate
         if kind == "open" and "minutes" in c and "size" not in c and c["minutes"]: c["size"] = "Small" if c["minutes"] <= 45 else "Medium" if c["minutes"] <= 150 else "Big"  # Obsidian's Open Work page shows the size
         elif kind == "open" and "size" in c and "minutes" not in c: c["minutes"] = ""
-        for k in ("took", "took_by", "minutes", "accepted") + (("done",) if kind == "open" and "status" in c and not picked else ()):
+        for k in ("ended", "took", "took_by", "minutes", "accepted") + (("done",) if kind == "open" and "status" in c and not picked else ()):
             if k in c and k not in has and (not c[k] or k == "done"): del c[k]  # no empty lines. An Open Work note's own file date is its finish date unless he picks another
         if source is not None: c["source"] = source
         data = with_fields(text, c).encode()
         if data != before or target != path:
             if target != path and target.exists(): os.rename(path, target)  # only the capitals changed, which is one file on a Mac
             write(target, data, st)
-            if kind == "open" and not set(c) - {"day", "time", "accepted", "size", "minutes", "took", "took_by", "done"}: os.utime(target, (st.st_atime, st.st_mtime + 1))  # planning a day isn't progress, so "Going stale" stays honest
+            if kind == "open" and not set(c) - {"day", "time", "accepted", "size", "minutes", "ended", "took", "took_by", "done"}: os.utime(target, (st.st_atime, st.st_mtime + 1))  # planning a day isn't progress, so "Going stale" stays honest
             if target != path and path.exists() and not os.path.samefile(target, path): path.unlink()
         return path, before, target, data
 
     def finish(self, op):
+        """Done means it just ended, unless `ended` says when. A repeating plan keeps a line about it and moves on to its next day."""
         kind, path = self.find(op.get("id"))
-        item = self.read(kind, path)
-        if kind == "open" or not item["repeat"]: return self.update({"id": op["id"], "changes": {"status": "Done"}})
-        today = date.today()
+        item, now = self.read(kind, path), datetime.now()
+        c = self.clean(kind, {"done": op.get("done") or now.date().isoformat(), "ended": op.get("ended") or now.strftime("%H:%M"), **({"took": op["took"]} if op.get("took") else {})})
+        if kind == "open" or not item["repeat"]: return self.update({"id": op["id"], "changes": {"status": "Done", **c}})
+        today = now.date()
         start = date.fromisoformat(item["day"]) if re.match(r"\d", item["day"]) else today
         new = step(start, item["repeat"], start.day)
         while new <= today: new = step(new, item["repeat"], start.day)
-        c = {"day": new.isoformat()}
-        if item["due"]: c["due"] = (date.fromisoformat(item["due"]) + (new - start)).isoformat()
+        f = {"day": new.isoformat()}
+        if item["due"]: f["due"] = (date.fromisoformat(item["due"]) + (new - start)).isoformat()
         before, st = path.read_bytes(), path.stat()
-        data = with_fields(before.decode("utf-8"), {**c, "done": today.isoformat()}).encode()
+        head, body = split(before.decode("utf-8"))
+        data = with_fields(f"---\n{head or ''}---\n" + with_session(body, session(c["done"], c["ended"], c.get("took") or item["minutes"] or 30)), {**f, "done": c["done"]}).encode()
+        write(path, data, st)
+        return path, before, path, data
+
+    def session(self, op):
+        """Corrects when a finished round of a repeating plan ended, or how long it took."""
+        kind, path = self.find(op.get("id"))
+        before, st, was = path.read_bytes(), path.stat(), op.get("was") or {}
+        c = self.clean("plan", {k: op.get(k) for k in ("done", "ended", "took") if op.get(k)})
+        head, body = split(before.decode("utf-8"))
+        old = next((m for m in SESSION.finditer(body) if m[1] == was.get("done") and m[3] == (CLOCK.fullmatch(str(was.get("ended"))) and said(was["ended"]))), None)
+        if kind != "plan" or head is None or not old: raise Bad("That one was changed in Obsidian since, so it was left as it is.")
+        now = {**sessions(old[0])[0], **c}
+        body = body[:old.start()] + session(now["done"], now["ended"], now["took"]) + body[old.end():]
+        data = with_fields(f"---\n{head}---\n{body}", {"done": max(x["done"] for x in sessions(body))}).encode()
         write(path, data, st)
         return path, before, path, data
 
@@ -351,7 +395,7 @@ class Vault:
         with LOCK:
             try:
                 for op in ops:
-                    act = {"create": self.create, "update": self.update, "finish": self.finish, "delete": self.delete}.get(op.get("op"))
+                    act = {"create": self.create, "update": self.update, "finish": self.finish, "session": self.session, "delete": self.delete}.get(op.get("op"))
                     if not act: raise Bad("The planner doesn't know that change.")
                     done.append(act(op))
             except Exception:

@@ -9,6 +9,10 @@ export interface Item {
   next: string; chat: string; notes: string; path: string; done: string; source: string
   /** How long it really took, in minutes. `tookGuess` means that is an estimate too. `guessed` means `minutes` came from similar finished cards. */
   took: number | null; tookGuess: boolean; guessed: boolean
+  /** The time of day it was finished, when the planner knows it. `done` is the day. */
+  ended?: string
+  /** Earlier rounds of a repeating plan, newest first. They are lines in its note. */
+  log?: Round[]
   /** “yes” once he accepts its day and time. Only then does it go on the real calendar. */
   accepted: '' | 'yes'
   /** How much it matters, 1 to 5, says the model built into the Mac. */
@@ -18,6 +22,8 @@ export interface Item {
   /** The project tab it sits under. Empty for class work, which has its own page. */
   tab: string
 }
+/** One finished round of a repeating plan. */
+export interface Round { done: string; ended: string; took: number }
 export interface Tab { name: string; group: 'software' | 'engineering' | 'professional' | 'tutoring' | 'new' | 'lifestyle' | 'rest' | 'school'; area: Area; project: string }
 /** One chat in a section of Claude's sidebar. `asks` means Claude stopped to ask something. */
 export interface Chat { id: string; title: string; tab: string; link: string; last: number; asks: boolean; note: string }
@@ -32,7 +38,9 @@ export interface Settings { dayStart: number; dayEnd: number; calendars: Record<
 export interface State { items: Item[]; /** By project, class or calendar. `own` means he picked it. */ colors: Record<string, { color: string; own: boolean }>; calendar: { status: 'ok' | 'denied' | 'missing'; copied?: string; calendars: Cal[]; events: RawEvent[] }; settings: Settings; names: Names; vault: string; tabs: Tab[]; chats: Chat[]; sent: Record<string, Sent>; order: Record<string, string[]>; school: { canvas: Site; gradescope: Site }; google?: { calendar: string; problem: string }; /** What moved forward by itself this morning. */ organized?: { day: string; moved: { id: string; title: string; from: string; to: string }[]; undo: string } }
 export interface Ev { id: string; title: string; start: Date; end: Date; allDay: boolean; busy: boolean; area: Area; /** Whose color it wears: a project, a class or its calendar, or `key` when he picked one just for it. */ hue: string; key: string; /** He said no to it, so it's crossed out and takes no time. */ declined?: boolean; reply?: Reply | 'none' | ''; canReply?: boolean; place: string; calendar: string; can?: boolean; repeats?: boolean; guests?: number; /** The calendar's own id. */ home?: string }
 export interface Draft { title: string; area: Area; project: string; day: string; time: string; minutes: number | null; due: string; repeat: Repeat; notes: string; picked: boolean }
-export type Op = { op: 'create'; fields: Record<string, unknown> } | { op: 'update'; id: string; changes: Record<string, unknown>; notesWere?: string } | { op: 'finish' | 'delete'; id: string }
+export type Op = { op: 'create'; fields: Record<string, unknown> } | { op: 'update'; id: string; changes: Record<string, unknown>; notesWere?: string } | { op: 'delete'; id: string } | { op: 'finish'; id: string; done?: string; ended?: string }
+  /** Corrects a finished round of a repeating plan. `was` is how it reads now. */
+  | { op: 'session'; id: string; was: Round; done?: string; ended?: string; took?: number }
 
 /** Open Work notes are named "Project - What it is". The project is shown beside the name, so the topic leaves it out. */
 export const topic = (i: { title: string }) => i.title.replace(/^[^-]{2,30} - (?=\S)/, '')

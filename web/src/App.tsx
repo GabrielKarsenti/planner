@@ -3,7 +3,7 @@ import { memo, useEffect, useRef, useState, type ContextType } from 'react'
 import { Toaster } from 'sonner'
 import { fromMin } from './lib/dates'
 import type { Column } from './lib/board'
-import { listOf, type List } from './lib/busy'
+import { between, listOf, type List } from './lib/busy'
 import { hueOf, paint } from './lib/color'
 import { shortName, type Ev, type Item } from './lib/types'
 import { PlannerProvider, usePlanner } from './store'
@@ -14,7 +14,7 @@ import { EventSheet } from './ui/Event'
 import { Menu } from './ui/Menu'
 import { SendSeveral } from './ui/Several'
 import { BoardsPage, WeekPage } from './ui/Pages'
-import { AimContext } from './ui/Timeline'
+import { AimContext } from './ui/Days'
 import { Top } from './ui/Top'
 
 /** On its own, so dragging a task doesn't redraw every row at each step. */
@@ -31,10 +31,10 @@ const Screen = memo(function Screen() {
   )
 })
 
-/** Hours scrolled out of sight still reach behind the day names and the top bar, so they only count inside the grid. */
+/** Rows scrolled out of sight still reach behind the day names and the top bar, so they only count inside the lists. */
 const over: CollisionDetection = a => {
   if (!a.pointerCoordinates) return rectIntersection(a)
-  const r = document.querySelector('.timeline')?.getBoundingClientRect(), y = a.pointerCoordinates.y, inGrid = !!r && y >= r.top && y <= r.bottom
+  const r = document.querySelector('.days')?.getBoundingClientRect(), y = a.pointerCoordinates.y, inGrid = !!r && y >= r.top && y <= r.bottom
   const hits = pointerWithin(a).filter(h => inGrid === String(h.id).startsWith('time|') || /^(off|list)\|/.test(String(h.id))), list = hits.filter(h => String(h.id).startsWith('list|'))
   return list.length ? list : hits
 }
@@ -45,7 +45,7 @@ export const App = () => <PlannerProvider><Shell /></PlannerProvider>
 function Shell() {
   const p = usePlanner(), pointer = useRef(0)
   const [held, setHeld] = useState<{ title: string; hue: string; minutes: number | null } | null>(null)
-  const [aim, setAim] = useState<{ day: string; minute: number } | null>(null), target = aim && held ? { ...aim, length: held.minutes ?? 30, hue: held.hue } : null
+  const [aim, setAim] = useState<{ day: string; index: number; minute: number } | null>(null), target = aim && held ? { ...aim, length: held.minutes ?? 30, hue: held.hue } : null
   const [slot, setSlot] = useState<ContextType<typeof SlotContext>>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor))
 
@@ -56,22 +56,21 @@ function Shell() {
       if (e.key === '/') { e.preventDefault(); p.setWriting(true) }
       if (e.key === 'a') { const add = document.querySelector<HTMLElement>('.page .add'); if (add) { e.preventDefault(); add.click() } }
       if (e.shiftKey && e.key === ' ') { e.preventDefault(); p.setDay(p.today) }
-      if (e.shiftKey && document.querySelector('.hours-week') && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); p.step(e.key === 'ArrowLeft' ? -1 : 1) }
+      if (e.shiftKey && document.querySelector('.days-view') && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); p.step(e.key === 'ArrowLeft' ? -1 : 1) }
     }
     addEventListener('pointermove', track); addEventListener('keydown', key)
     return () => { removeEventListener('pointermove', track); removeEventListener('keydown', key) }
   })
 
-  // Which quarter hour is the pointer over? Read from the page itself, so scrolling while dragging stays right.
+  // Which rows of a day's list is the pointer between, and what time does that make it? Read from the page itself, so scrolling while dragging stays right.
   const spot = (e: DragMoveEvent | DragEndEvent) => {
-    const [kind, day] = String(e.over?.id ?? '').split('|')
-    if (kind !== 'time') return null
-    const node = document.querySelector<HTMLElement>(`[data-hours="${day}"]`)
-    if (!node) return null
-    const { from, to } = e.over!.data.current as { from: number; to: number }, r = node.getBoundingClientRect(), start = e.activatorEvent, box = e.active.rect.current
-    const grab = 'clientY' in start && e.active.data.current?.block && box.initial ? (start as PointerEvent).clientY - box.initial.top : 0
-    const y = 'clientY' in start ? pointer.current - grab : (box.translated?.top ?? 0)
-    return { day, minute: Math.min(to - 15, Math.max(from, Math.round((from + ((y - r.top) / r.height) * (to - from)) / 15) * 15)) }
+    const [kind, day] = String(e.over?.id ?? '').split('|'), list = kind === 'time' && document.querySelector<HTMLElement>(`[data-list="${day}"]`)
+    if (!list) return null
+    const { item, ev } = (e.active.data.current ?? {}) as Dragged, id = item?.id ?? ev?.id, all = [...list.querySelectorAll<HTMLElement>('[data-row]')], own = all.findIndex(n => n.dataset.row === id && !n.dataset.fixed), rows = all.filter((_, n) => n !== own)
+    const y = 'clientY' in e.activatorEvent ? pointer.current : (e.active.rect.current.translated?.top ?? 0), n = rows.filter(r => { const b = r.getBoundingClientRect(); return y > b.top + b.height / 2 }).length
+    if (own >= 0 && n === own) return null // still in its own place
+    const span = (r?: HTMLElement) => (r ? { from: +r.dataset.from!, to: +r.dataset.to!, loose: !!r.dataset.loose } : null), length = ev ? Math.round((+ev.end - +ev.start) / 60000) : item?.minutes ?? 30
+    return { day, index: own >= 0 && n > own ? n + 1 : n, minute: between(span(rows[n - 1]), span(rows[n]), length, p.state.settings.dayStart * 60, day === p.today ? p.now : undefined) }
   }
   // Which cards would a held card land between?
   const landing = (e: DragMoveEvent | DragEndEvent, id: string) => {
@@ -86,7 +85,7 @@ function Shell() {
   return (
     <DndContext sensors={sensors} collisionDetection={over}
       onDragStart={e => { const { item, ev } = (e.active.data.current ?? {}) as Dragged; setHeld(ev ? { title: ev.title, hue: ev.hue, minutes: Math.round((+ev.end - +ev.start) / 60000) } : item ? { title: shortName(item), hue: hueOf(item, p.state.tabs), minutes: item.minutes } : null) }} onDragCancel={() => { setHeld(null); setAim(null); setSlot(null) }}
-      onDragMove={e => { const s = spot(e); setAim(old => (old?.day === s?.day && old?.minute === s?.minute ? old : s))
+      onDragMove={e => { const s = spot(e); setAim(old => (old?.day === s?.day && old?.minute === s?.minute && old?.index === s?.index ? old : s))
         const { item } = (e.active.data.current ?? {}) as Dragged, id = item?.id, l = id ? landing(e, id) : null
         setSlot(old => (old?.column === l?.column && old?.index === l?.index ? old : l ? { column: l.column, index: l.index, id: id!, height: e.active.rect.current.initial?.height ?? 60 } : null)) }}
       onDragEnd={e => {

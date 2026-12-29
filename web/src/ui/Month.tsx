@@ -2,7 +2,7 @@ import { useDraggable, useDroppable } from '@dnd-kit/core'
 import { format } from 'date-fns'
 import { Flag } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
-import type { Block } from '../lib/busy'
+import { inTime, isOver as over, type Block } from '../lib/busy'
 import { hueOf } from '../lib/color'
 import { at, clock, fromMin } from '../lib/dates'
 import { shortName, type Ev, type Item } from '../lib/types'
@@ -10,7 +10,7 @@ import { usePlanner } from '../store'
 
 const LINE = 20, HEAD = 30
 
-/** A whole month, Sunday to Saturday. Drag a task to another day, or click a date to see its hours. */
+/** A whole month, Sunday to Saturday. Drag a task to another day, or click a date to see its list. */
 export function Month({ days, month }: { days: string[]; month: string }) {
   const box = useRef<HTMLDivElement>(null), weeks = days.length / 7, [fit, setFit] = useState(3)
   useLayoutEffect(() => {
@@ -33,12 +33,12 @@ function Cell({ day, fit, other }: { day: string; fit: number; other: boolean })
     ...info.allDay.map(ev => <EventLine key={`all-${ev.id}`} ev={ev} day={day} />),
     ...due.map(i => <button key={`due-${i.id}`} className="line-item due-line" data-p={hueOf(i)} data-late={day <= p.today || undefined} title={`${i.title} is due`} onContextMenu={p.menuFor({ item: i })} onClick={e => p.tap(i, e)}><Flag size={10} /><span>{shortName(i)}</span></button>),
     ...info.loose.map(i => <TaskLine key={`loose-${i.id}`} item={i} day={day} again={i.day !== day} />),
-    ...[...info.blocks].sort((a, b) => a.from - b.from).map(b => (b.ev ? <EventLine key={`ev-${b.id}`} ev={b.ev} day={day} b={b} /> : <TaskLine key={`${b.kind}-${b.id}`} item={b.item!} day={day} b={b} again={b.again} />)),
+    ...inTime(info.blocks).map(b => (b.ev ? <EventLine key={`ev-${b.id}`} ev={b.ev} day={day} b={b} /> : <TaskLine key={`${b.kind}-${b.id}`} item={b.item!} day={day} b={b} again={b.again} />)),
   ]
   const shown = lines.length > fit ? lines.slice(0, fit - 1) : lines, open = () => p.setSpan(2, day)
   return (
     <div ref={setNodeRef} className="cell" data-other={other || undefined} data-past={day < p.today || undefined} data-today={day === p.today || undefined} data-over={isOver || undefined} onClick={e => { if (e.target === e.currentTarget) p.edit({ fresh: { day, minutes: 30 } }) }}>
-      <button className="date" aria-label={`Open ${format(at(day), 'EEEE, MMMM d')}`} title="See its hours" onClick={open}>{at(day).getDate() === 1 ? format(at(day), 'MMM d') : format(at(day), 'd')}</button>
+      <button className="date" aria-label={`Open ${format(at(day), 'EEEE, MMMM d')}`} title="See its list" onClick={open}>{at(day).getDate() === 1 ? format(at(day), 'MMM d') : format(at(day), 'd')}</button>
       {shown}
       {lines.length > shown.length && <button className="more" onClick={open}>{lines.length - shown.length} more</button>}
     </div>
@@ -54,6 +54,6 @@ function EventLine({ ev, day, b }: { ev: Ev; day: string; b?: Block }) {
 }
 
 function TaskLine({ item, day, b, again }: { item: Item; day: string; b?: Block; again?: boolean }) {
-  const p = usePlanner(), { setNodeRef, listeners, attributes, isDragging } = useDraggable({ id: `month-${day}-${item.id}`, data: { item, onCalendar: true }, disabled: again || item.status === 'Done' }), maybe = b?.kind === 'hint'
-  return <button ref={setNodeRef} className="line-item task-line" data-p={hueOf(item)} data-maybe={maybe || undefined} data-done={item.status === 'Done' || undefined} data-held={isDragging || undefined} {...attributes} {...listeners} role="button" aria-roledescription="draggable task" title={maybe ? `${shortName(item)}\nNot on your calendar yet` : item.title} data-picked={p.picked?.includes(item.id) || undefined} onContextMenu={p.menuFor({ item })} onClick={e => p.tap(item, e)}><When b={b} /><span>{shortName(item)}</span></button>
+  const p = usePlanner(), { setNodeRef, listeners, attributes, isDragging } = useDraggable({ id: `month-${day}-${b?.id ?? item.id}`, data: { item, onCalendar: true }, disabled: again || item.status === 'Done' || !!b?.round }), maybe = b?.kind === 'hint', round = b?.round
+  return <button ref={setNodeRef} className="line-item task-line" data-p={hueOf(item)} data-maybe={maybe || undefined} data-done={(b ? over(b) : item.status === 'Done') || undefined} data-held={isDragging || undefined} {...attributes} {...listeners} role="button" aria-roledescription="draggable task" title={maybe ? `${shortName(item)}\nNot on your calendar yet` : item.title} data-picked={p.picked?.includes(item.id) || undefined} onContextMenu={p.menuFor({ item })} onClick={e => (round ? p.fixRound(item, round) : p.tap(item, e))}><When b={b} /><span>{shortName(item)}</span></button>
 }

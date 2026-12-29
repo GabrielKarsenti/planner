@@ -73,7 +73,7 @@ export function dayInfo(day: string, items: Item[], events: Ev[], s: Settings, n
   const todays = events.filter(e => e.start.getTime() < next && e.end.getTime() > zero)
   const min = (d: Date) => { const t = d.getTime(); return t <= zero ? 0 : t >= next ? 1440 : d.getHours() * 60 + d.getMinutes() }
   const blocks: Block[] = todays.filter(e => !e.allDay).map(e => ({ id: e.id, title: e.title, kind: 'event', area: e.area, from: min(e.start), to: Math.max(min(e.end), min(e.start) + 10), lane: 0, lanes: 1, ev: e }))
-  for (const i of [...items.filter(i => i.day === day), ...again]) if (i.time) blocks.push({ id: i.id, ...(i.day === day ? {} : { again: true }), title: i.title, kind: 'plan', area: i.area, from: toMin(i.time), to: Math.min(1440, toMin(i.time) + lengthOf(i)), lane: 0, lanes: 1, item: i })
+  for (const i of [...items.filter(i => i.day === day), ...again]) if (i.time) blocks.push({ id: i.id, ...(i.day === day ? {} : { again: true }), title: i.title, kind: i.accepted || i.status === 'Done' ? 'plan' : 'hint', area: i.area, from: toMin(i.time), to: Math.min(1440, toMin(i.time) + lengthOf(i)), lane: 0, lanes: 1, item: i })
   const start = Math.min(z, Math.max(a, now ?? a))
   const spans = join(blocks.filter(b => (b.item ? b.item.status !== 'Done' : b.ev!.busy)).map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from))
   const clip = (b: Block[]) => join(b.map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from)), meets = clip(blocks.filter(b => b.ev?.busy)).reduce((n, b) => n + b.to - b.from, 0)
@@ -128,6 +128,23 @@ export function lightest(today: string, due: string, open: (day: string) => numb
 export const daysFrom = (day: string, n: number) => Array.from({ length: n }, (_, i) => plus(day, i))
 export const byDue = (a: Item, b: Item) => a.due.localeCompare(b.due)
 export const byTime = (a: Item, b: Item) => (a.time || '99').localeCompare(b.time || '99') || (a.due || '9').localeCompare(b.due || '9')
+const byName = new Intl.Collator(undefined, { numeric: true })
+const STEP = /^(.+?) (\d+) - /
+/** The order to do things in: set times, then deadlines, then what matters most. The steps of one job stay in order. */
+export function inOrder(items: Item[]): Item[] {
+  const step = new Map(items.map(i => { const m = STEP.exec(i.title); return [i, m ? { job: `${i.project}|${m[1]}`, n: +m[2] } : null] as const }))
+  const most = new Map<string, number>()
+  for (const [i, s] of step) if (s) most.set(s.job, Math.max(most.get(s.job) ?? 0, i.matters ?? 3))
+  const weight = (i: Item) => { const s = step.get(i); return s ? most.get(s.job)! : i.matters ?? 3 }
+  const out = [...items].sort((a, b) => byTime(a, b) || weight(b) - weight(a) || byName.compare(a.title, b.title))
+  // a later step never comes before an earlier one, whatever their deadlines say
+  const jobs = new Map<string, Item[]>()
+  for (const i of out) { const s = step.get(i); if (s) jobs.set(s.job, [...(jobs.get(s.job) ?? []), i]) }
+  for (const list of jobs.values()) list.sort((a, b) => step.get(a)!.n - step.get(b)!.n)
+  return out.map(i => { const s = step.get(i); return s ? jobs.get(s.job)!.shift()! : i })
+}
+/** Suggested times on a day that he hasn't accepted yet, whether the planner or he picked them. */
+export const pending = (info: DayInfo): Hint[] => info.blocks.filter(b => b.kind === 'hint').map(b => ({ item: b.item!, day: info.day, from: b.from, again: !!b.again }))
 export const late = (i: Item, today: string) => i.status !== 'Done' && isDate(i.day) && i.day < today
 
 /** The hours to draw: the usual day, stretched when something falls before or after it. */

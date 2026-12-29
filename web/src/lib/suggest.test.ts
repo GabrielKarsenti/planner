@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { dayInfo, suggest } from './busy'
+import { dayInfo, suggest, inOrder, pending } from './busy'
 import type { Ev, Item } from './types'
 const s = { dayStart: 8, dayEnd: 23, calendars: {} }, mon = '2026-12-28', tue = '2026-12-29'
 const item = (id: string, o: Partial<Item>) => ({ id, kind: 'plan', title: id, status: 'To do', area: 'Projects', day: '', time: '', minutes: 30, due: '', repeat: '', ...o }) as Item
@@ -29,4 +29,14 @@ test('a past plan is suggested today, and one with no room stays where it was', 
   expect(where(suggest([item('old', { day: '2026-12-20' })], [], s, mon, 600), 'old')).toEqual([[mon, 10]])
   const huge = item('huge', { day: tue, minutes: 1000 }), h = suggest([huge], [], s, mon, 600)
   expect(dayInfo(tue, [huge], [], s, undefined, h).loose).toHaveLength(1)
+})
+
+test('a typed time waits to be accepted, and only then is it a plan', () => {
+  const info = (o: Partial<Item>) => dayInfo(tue, [item('a', { day: tue, time: '12:00', ...o })], [], s).blocks[0].kind
+  expect([info({}), info({ accepted: 'yes' }), info({ status: 'Done' })]).toEqual(['hint', 'plan', 'plan'])
+  expect(pending(dayInfo(tue, [item('a', { day: tue, time: '12:00' }), item('b', { day: tue, time: '13:00', accepted: 'yes' })], [], s)).map(h => [h.item.id, h.from])).toEqual([['a', 720]])
+})
+test('lists run by time, deadline and weight, with the steps of a job in order', () => {
+  const list = [item('small', { matters: 1 }), item('Fan 2 - Test', { matters: 5 }), item('Fan 10 - Write', { due: mon }), item('Fan 1 - Build', { matters: 2 }), item('big', { matters: 4 }), item('gym', { time: '17:00' }), item('form', { due: tue })]
+  expect(inOrder(list).map(i => i.id)).toEqual(['gym', 'Fan 1 - Build', 'form', 'Fan 2 - Test', 'Fan 10 - Write', 'big', 'small'])
 })

@@ -9,6 +9,10 @@ export interface Item {
   next: string; chat: string; notes: string; path: string; done: string; source: string
   /** How long it really took, in minutes. `tookGuess` means that is an estimate too. `guessed` means `minutes` came from similar finished cards. */
   took: number | null; tookGuess: boolean; guessed: boolean
+  /** “yes” once he accepts its day and time. Only then does it go on the real calendar. */
+  accepted: '' | 'yes'
+  /** How much it matters, 1 to 5, says the model built into the Mac. */
+  matters?: number
   /** When the note was last saved, in milliseconds. */
   saved?: number
   /** The project tab it sits under. Empty for class work, which has its own page. */
@@ -24,7 +28,7 @@ export interface RawEvent { id: string; title: string; start: string; end: strin
 export interface Cal { id: string; title: string; source: string; extra: boolean; color: string; writable?: boolean }
 export interface Names { courses: string[]; projects: string[]; students: string[]; past?: string[]; lifestyle?: string[] }
 export interface Settings { dayStart: number; dayEnd: number; calendars: Record<string, { show: boolean; busy: boolean }>; /** The calendar plans are copied to: empty for the main Google one, or 'off'. */ google?: string }
-export interface State { items: Item[]; calendar: { status: 'ok' | 'denied' | 'missing'; copied?: string; calendars: Cal[]; events: RawEvent[] }; settings: Settings; names: Names; vault: string; tabs: Tab[]; chats: Chat[]; sent: Record<string, Sent>; order: Record<string, string[]>; school: { canvas: Site; gradescope: Site }; google?: { calendar: string; problem: string } }
+export interface State { items: Item[]; calendar: { status: 'ok' | 'denied' | 'missing'; copied?: string; calendars: Cal[]; events: RawEvent[] }; settings: Settings; names: Names; vault: string; tabs: Tab[]; chats: Chat[]; sent: Record<string, Sent>; order: Record<string, string[]>; school: { canvas: Site; gradescope: Site }; google?: { calendar: string; problem: string }; /** What moved forward by itself this morning. */ organized?: { day: string; moved: { id: string; title: string; from: string; to: string }[]; undo: string } }
 export interface Ev { id: string; title: string; start: Date; end: Date; allDay: boolean; busy: boolean; area: Area; place: string; calendar: string; can?: boolean; repeats?: boolean; guests?: number; /** The calendar's own id. */ home?: string }
 export interface Draft { title: string; area: Area; project: string; day: string; time: string; minutes: number | null; due: string; repeat: Repeat; notes: string; picked: boolean }
 export type Op = { op: 'create'; fields: Record<string, unknown> } | { op: 'update'; id: string; changes: Record<string, unknown>; notesWere?: string } | { op: 'finish' | 'delete'; id: string }

@@ -1,6 +1,7 @@
 import { addDays, differenceInCalendarDays, format, parseISO } from 'date-fns'
 
-export const iso = (d: Date) => format(d, 'yyyy-MM-dd')
+const two = (n: number) => String(n).padStart(2, '0')
+export const iso = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}` // called thousands of times for one redraw, so it skips the library
 export const at = (day: string) => parseISO(day)
 export const plus = (day: string, n: number) => iso(addDays(at(day), n))
 export const gap = (from: string, to: string) => differenceInCalendarDays(at(to), at(from))

@@ -45,7 +45,7 @@ describe('plain text', () => {
   it('drops made-up plans and restores missed ones', () => expect(checkModel('call mom tomorrow; buy milk', [{ words: 'call mom tomorrow', area: 'Personal', minutes: 10 }, { words: 'visit the dentist', area: 'Personal', minutes: 10 }]).map(i => i.words)).toEqual(['call mom tomorrow', 'buy milk']))
 })
 
-const item = (o: Partial<Item>): Item => ({ id: 'plan/x.md', kind: 'plan', title: 'x', status: 'To do', area: 'Personal', project: '', day: '2026-12-28', time: '', minutes: 60, size: '', due: '', repeat: '', next: '', chat: '', notes: '', path: '', done: '', source: '', took: null, tookGuess: false, guessed: false, tab: '', ...o })
+const item = (o: Partial<Item>): Item => ({ id: 'plan/x.md', kind: 'plan', title: 'x', status: 'To do', area: 'Personal', project: '', day: '2026-12-28', time: '', minutes: 60, size: '', due: '', accepted: '', repeat: '', next: '', chat: '', notes: '', path: '', done: '', source: '', took: null, tookGuess: false, guessed: false, tab: '', ...o })
 const ev = (a: string, b: string, o: Partial<Ev> = {}): Ev => ({ id: a, title: 'e', start: new Date(`2026-12-28T${a}`), end: new Date(`2026-12-28T${b}`), allDay: false, busy: true, area: 'Personal', place: '', calendar: '', ...o })
 const s = { dayStart: 8, dayEnd: 20, calendars: {} }
 describe('how busy a day is', () => {

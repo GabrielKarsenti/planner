@@ -38,7 +38,7 @@ export interface Span { from: number; to: number }
 export interface Block extends Span { id: string; title: string; kind: 'event' | 'plan' | 'hint'; hue: string; lane: number; lanes: number; item?: Item; ev?: Ev; /** A later day of a repeating plan. */ again?: boolean }
 /** A time the planner suggests for a task that has none. Nothing is saved until you keep it. */
 export interface Hint { item: Item; day: string; from: number; again: boolean }
-export interface Hints { on: Map<string, Hint[]>; has: (i: Item, day: string) => boolean }
+export interface Hints { /** The last day the planner plans. */ last: string; on: Map<string, Hint[]>; has: (i: Item, day: string) => boolean }
 export interface DayInfo { hints: Hint[]; /** Tasks for this day that no free time was found for. */ loose: Item[]; day: string; items: Item[]; /** Repeating plans that come round again on this day. */ again: Item[]; allDay: Ev[]; blocks: Block[]; spans: Span[]; open: number; used: number; total: number; over: number; share: number; meets: number }
 
 function join(spans: Span[]) {
@@ -76,6 +76,7 @@ export function comesRound(i: Pick<Item, 'day' | 'repeat'>, day: string) {
 /** Everything about one day. Minutes are counted from midnight. Pass `now` to count only what's left of today. */
 export function dayInfo(day: string, items: Item[], events: Ev[], s: Settings, now?: number, hints?: Hints): DayInfo {
   const zero = at(day).getTime(), next = at(plus(day, 1)).getTime(), a = s.dayStart * 60, z = s.dayEnd * 60
+  items = items.filter(i => i.status !== 'Tentative' && (i.time || i.status !== 'Later')) // these wait on the left
   const mine = items.filter(i => i.day === day && i.status !== 'Done')
   const again = day >= iso(new Date()) ? items.filter(i => i.status !== 'Done' && comesRound(i, day)) : []
   const todays = events.filter(e => e.start.getTime() < next && e.end.getTime() > zero)
@@ -85,7 +86,7 @@ export function dayInfo(day: string, items: Item[], events: Ev[], s: Settings, n
   const start = Math.min(z, Math.max(a, now ?? a))
   const spans = join(blocks.filter(b => (b.item ? b.item.status !== 'Done' : b.ev!.busy)).map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from))
   const clip = (b: Block[]) => join(b.map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from)), meets = clip(blocks.filter(b => b.ev?.busy)).reduce((n, b) => n + b.to - b.from, 0)
-  const here = hints?.on.get(day) ?? [], loose = [...mine, ...again].filter(i => !i.time && !hints?.has(i, day))
+  const here = hints?.on.get(day) ?? [], loose = hints && day > hints.last ? [] : [...mine, ...again].filter(i => !i.time && !hints?.has(i, day))
   const total = z - start, used = [...loose, ...here.map(h => h.item)].reduce((n, i) => n + lengthOf(i), 0) + spans.reduce((n, b) => n + b.to - b.from, 0)
   for (const h of here) blocks.push({ id: h.item.id, ...(h.again && { again: true }), title: h.item.title, kind: 'hint', hue: hueOf(h.item), from: h.from, to: h.from + slotOf(h.item), lane: 0, lanes: 1, item: h.item })
   return { day, hints: here, loose, items: mine, again, allDay: todays.filter(e => e.allDay), blocks: lanes(blocks), spans, open: Math.max(0, total - used), over: Math.max(0, used - total), used, total, share: total ? used / total : 1, meets }
@@ -95,10 +96,19 @@ export function dayInfo(day: string, items: Item[], events: Ev[], s: Settings, n
 const slotOf = (i: Item) => Math.max(30, lengthOf(i))
 const GYM = 17 * 60, TASKS = 10 * 60, restDay = (i: Item) => i.area === 'Lifestyle' && /\brest\b/i.test(i.title)
 
+/** How many days after today get planned. Whatever comes later waits in the lists on the left. */
+export const AHEAD = 3
+export const LISTS = ['To do soon', 'To do later', 'Tentative'] as const
+export type List = (typeof LISTS)[number]
+/** Is it on the calendar already? A time he typed counts on any day, and a day without one only once it's close enough to plan. */
+export const planned = (i: Item, today: string, h: Hints) => i.status !== 'Tentative' && (i.time ? isDate(i.day) && i.day >= today : i.status !== 'Later' && ((i.day >= today && i.day <= h.last) || h.has(i, i.day)))
+/** Which list on the left a task waits in while it's not on the calendar. */
+export const listOf = (i: Item, today: string): List => (i.status === 'Tentative' ? 'Tentative' : i.status === 'Later' || (isDate(i.day) && gap(today, i.day) > 7) ? 'To do later' : 'To do soon')
+
 /** Finds a free time for every task that has a day or a deadline but no hour. What doesn't fit moves on to the next day with room. */
-export function suggest(items: Item[], events: Ev[], s: Settings, today: string, now: number, ahead = 60): Hints {
+export function suggest(items: Item[], events: Ev[], s: Settings, today: string, now: number, ahead = AHEAD): Hints {
   const on = new Map<string, Hint[]>(), placed = new Set<string>()
-  const open = items.filter(i => i.status !== 'Done' && !i.time && !restDay(i) && (isDate(i.day) || isDate(i.due)))
+  const open = items.filter(i => !['Done', 'Later', 'Tentative'].includes(i.status) && !i.time && !restDay(i) && (isDate(i.day) || isDate(i.due)))
   const target = (i: Item) => { const d = [i.day, i.due].filter(isDate).sort()[0]; return d < today ? today : d }
   let waiting: { item: Item; since: number }[] = []
   for (let n = 0; n <= ahead; n++) {
@@ -123,7 +133,7 @@ export function suggest(items: Item[], events: Ev[], s: Settings, today: string,
       if (!again) waiting = waiting.filter(w => w.item !== item)
     }
   }
-  return { on, has: (i, day) => placed.has(i.repeat ? `${i.id}|${day}` : i.id) }
+  return { last: plus(today, ahead), on, has: (i, day) => placed.has(i.repeat ? `${i.id}|${day}` : i.id) }
 }
 
 /** The day with the most open time up to a deadline. It leaves the last day free when it can. */
@@ -132,6 +142,11 @@ export function lightest(today: string, due: string, open: (day: string) => numb
   let best = today, most = -1
   for (let n = 0; n <= last; n++) { const d = plus(today, n), o = open(d); if (o > most + 45) { best = d; most = o } }
   return most >= need || gap(today, due) < 1 ? best : due
+}
+/** The most open day that still gets planned, or no day when it doesn't fit in any of them. */
+export function soonest(today: string, due: string, open: (day: string) => number, need = 30) {
+  const end = plus(today, AHEAD + 1), d = lightest(today, due && due < end ? due : end, open, need)
+  return d < end ? d : ''
 }
 export const daysFrom = (day: string, n: number) => Array.from({ length: n }, (_, i) => plus(day, i))
 export const byDue = (a: Item, b: Item) => a.due.localeCompare(b.due)

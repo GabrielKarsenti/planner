@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { dayInfo, suggest, inOrder, pending } from './busy'
+import { dayInfo, listOf, planned, soonest, suggest, inOrder, pending } from './busy'
 import type { Ev, Item } from './types'
 const s = { dayStart: 8, dayEnd: 23, calendars: {} }, mon = '2026-12-28', tue = '2026-12-29'
 const item = (id: string, o: Partial<Item>) => ({ id, kind: 'plan', title: id, status: 'To do', area: 'Projects', day: '', time: '', minutes: 30, due: '', repeat: '', ...o }) as Item
@@ -39,4 +39,19 @@ test('a typed time waits to be accepted, and only then is it a plan', () => {
 test('lists run by time, deadline and weight, with the steps of a job in order', () => {
   const list = [item('small', { matters: 1 }), item('Fan 2 - Test', { matters: 5 }), item('Fan 10 - Write', { due: mon }), item('Fan 1 - Build', { matters: 2 }), item('big', { matters: 4 }), item('gym', { time: '17:00' }), item('form', { due: tue })]
   expect(inOrder(list).map(i => i.id)).toEqual(['gym', 'Fan 1 - Build', 'form', 'Fan 2 - Test', 'Fan 10 - Write', 'big', 'small'])
+})
+
+test('only today and the next three days are planned, and the rest waits in the three lists', () => {
+  const items = [item('near', { day: '2026-12-31' }), item('far', { day: '2027-01-01' }), item('month', { day: '2027-01-20' }), item('none', {}), item('due', { due: '2026-12-31' }), item('dueLater', { due: '2027-01-08' }),
+    item('later', { status: 'Later', day: tue, due: tue }), item('becky', { status: 'Tentative', day: tue, time: '09:00', due: tue }), item('typed', { day: '2027-01-05', time: '09:00' }), item('old', { day: '2026-12-20', minutes: 2000 })]
+  const h = suggest(items, [], s, mon, 600), lists = Object.fromEntries(items.map(i => [i.id, planned(i, mon, h) ? 'calendar' : listOf(i, mon)]))
+  expect(lists).toEqual({ near: 'calendar', far: 'To do soon', month: 'To do later', none: 'To do soon', due: 'calendar', dueLater: 'To do soon', later: 'To do later', becky: 'Tentative', typed: 'calendar', old: 'To do soon' })
+  const info = (d: string) => dayInfo(d, items, [], s, undefined, h)
+  expect(info(tue).blocks.concat().map(b => b.id)).toEqual([]); expect(info(tue).loose).toEqual([])
+  expect(info('2027-01-01').loose).toEqual([]); expect(info('2027-01-20').loose).toEqual([])
+  expect(info('2027-01-05').blocks.map(b => b.id)).toEqual(['typed'])
+})
+test('a new plan gets an open day soon, or none', () => {
+  expect(soonest(mon, '', d => (d === '2026-12-30' ? 300 : 60))).toBe('2026-12-30')
+  expect([soonest(mon, '', () => 0), soonest(mon, '2027-02-01', () => 0), soonest(mon, tue, () => 0)]).toEqual(['', '', tue])
 })

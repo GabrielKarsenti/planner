@@ -1,4 +1,4 @@
-import { type DayInfo, type Span } from './busy'
+import { AHEAD, type DayInfo, type Span } from './busy'
 import type { Row } from './compose'
 import { fromItem } from './compose'
 import { at, fromMin, isDate, plus, toMin } from './dates'
@@ -92,7 +92,7 @@ export function fromSpeech(plans: Said[], changed: string, items: Item[], names:
   }
   return rows.map(({ part, ...r }) => {
     if (r.time) return r
-    const need = r.minutes ?? 30, last = r.due && r.due >= today ? r.due : plus(today, 6)
+    const need = r.minutes ?? 30, end = plus(today, AHEAD), last = r.due && r.due >= today && r.due < end ? r.due : end
     const days = isDate(r.day) ? [r.day] : Array.from({ length: 45 }, (_, n) => plus(today, n)).filter(d => d <= last)
     const load = (d: string) => info(d).open - (mine.get(d) ?? []).reduce((n, b) => n + b.to - b.from, 0)
     const picked = !isDate(r.day)

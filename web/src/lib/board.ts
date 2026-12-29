@@ -1,6 +1,6 @@
 import type { Item, State } from './types'
 
-export const COLUMNS = ['To do', 'In progress', 'Later', 'Done'] as const
+export const COLUMNS = ['To do', 'In progress', 'Later', 'Tentative', 'Done'] as const
 export type Column = (typeof COLUMNS)[number]
 
 /** Open Work notes say "Needs me" where a planner task says "To do". They share the first column. */

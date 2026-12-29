@@ -1,7 +1,7 @@
 import { useDroppable } from '@dnd-kit/core'
 import { format } from 'date-fns'
 import { Flag } from 'lucide-react'
-import { allDayNames, daysFrom } from '../lib/busy'
+import { allDayEvents, daysFrom } from '../lib/busy'
 import { at, sundayOf } from '../lib/dates'
 import { shortName } from '../lib/types'
 import { usePlanner } from '../store'
@@ -23,16 +23,19 @@ export function WeekCalendar() {
 /** The date, how full it is, and whatever has no hour: all-day events, deadlines, and tasks for any time that day. */
 function DayHead({ day, first }: { day: string; first: string }) {
   const p = usePlanner(), info = p.info(day), past = day < p.today, { setNodeRef, isOver } = useDroppable({ id: `day|${day}` })
-  const due = p.live.filter(i => i.due === day && i.day !== day)
+  // a deadline is named here only when nothing on the calendar comes before it
+  const due = p.live.filter(i => i.due === day && i.day !== day && !(i.time && i.day < day) && ![...p.hints.on].some(([d, hs]) => d <= day && hs.some(h => h.item.id === i.id)))
   return (
     <div ref={setNodeRef} data-today={day === p.today || undefined} data-past={past || undefined} data-over={isOver || undefined}>
       <h2><span>{format(at(day), 'EEE')}</span> <b>{format(at(day), 'd')}</b></h2>
       <Fill info={info} past={past} />
       <p className="room" data-over={(!past && info.over > 0) || undefined}>{past ? '' : freeWords(info)}</p>
       <div className="any-time">
-        {allDayNames(day, info, first, p.today).map(t => <span key={t} className="all" title={t}>{t}</span>)}
+        {allDayEvents(day, info, first, p.today).map(({ name, ev }) => (ev.can ? <button key={ev.id} className="all" title={name} onClick={() => p.edit({ event: ev })}>{name}</button> : <span key={ev.id} className="all" title={name}>{name}</span>))}
         {due.map(i => <button key={i.id} className="chip dueline" data-late={day <= p.today || undefined} title={`${i.title} is due`} onClick={() => p.edit({ item: i })}><Flag size={10} /><span>{shortName(i)}</span></button>)}
-        {info.items.filter(i => !i.time).map(i => <Chip key={i.id} item={i} />)}
+        {info.loose.filter(i => i.day === day).map(i => <Chip key={i.id} item={i} />)}
+        {info.loose.filter(i => i.day !== day).map(i => <button key={i.id} className="chip" data-again data-area={i.area} title={`${i.title}, again`} onClick={() => p.edit({ item: i })}>{shortName(i)}</button>)}
+        {info.hints.length > 1 && <button className="keep-all" title="Give these tasks the times suggested below" onClick={() => p.keep(info.hints)}>Keep all {info.hints.length}</button>}
       </div>
     </div>
   )

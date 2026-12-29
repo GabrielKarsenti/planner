@@ -2,7 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { MessageCircle, NotebookText, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { isDate } from '../lib/dates'
-import { AREAS, type Area, type Item, type Repeat } from '../lib/types'
+import { AREAS, EVERY, topic, type Area, type Item, type Repeat } from '../lib/types'
 import { usePlanner } from '../store'
 import { Channel } from './Row'
 import { TookField } from './Took'
@@ -12,7 +12,7 @@ const BLANK = { title: '', area: 'Personal' as Area, project: '', day: '', time:
 type Form = typeof BLANK
 
 export function EditSheet() {
-  const p = usePlanner(), e = p.editing, item = e && 'item' in e ? e.item : null
+  const p = usePlanner(), e = p.editing && !('event' in p.editing) ? p.editing : null, item = e && 'item' in e ? e.item : null
   return (
     <Dialog.Root open={!!e} onOpenChange={o => !o && p.edit(null)}>
       <Dialog.Portal><Dialog.Overlay className="veil" /><Dialog.Content className="sheet" aria-describedby={undefined} tabIndex={-1} onOpenAutoFocus={ev => { if (!(ev.currentTarget as HTMLElement).contains(document.activeElement)) { ev.preventDefault(); (ev.currentTarget as HTMLElement).focus() } }}>{e && <Sheet key={item?.id ?? 'new'} item={item} first={{ ...BLANK, ...('fresh' in e ? e.fresh : e.item) } as Form} />}</Dialog.Content></Dialog.Portal>
@@ -31,16 +31,17 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
     if (ok) p.edit(null)
   }
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Enter' && e.metaKey) { e.preventDefault(); save() } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) })
-  const places = f.area === 'Classes' ? p.state.names.courses : f.area === 'Projects' ? p.state.names.projects : []
+  const places = f.area === 'Classes' ? p.state.names.courses.filter(c => !p.state.names.past?.includes(c)) : f.area === 'Projects' ? p.state.names.projects : f.area === 'Lifestyle' ? p.state.names.lifestyle ?? [] : []
   return (
     <form data-area={f.area} onSubmit={e => { e.preventDefault(); save() }}>
       <header><Dialog.Title className="sr">{item ? (open ? 'Open Work' : 'Edit task') : 'New task'}</Dialog.Title>{open ? <Channel item={{ area: f.area, project: f.project }} /> : <label className="area-pick" data-area={f.area}><i>#</i><select aria-label="Area" value={f.area} onChange={e => set({ area: e.target.value as Area, project: '' })}>{AREAS.map(a => <option key={a}>{a}</option>)}</select></label>}
         {!open && places.length > 0 && <label className="area-pick"><select aria-label={f.area === 'Classes' ? 'Class' : 'Project'} value={f.project} onChange={e => set({ project: e.target.value })}><option value="">{f.area === 'Classes' ? 'No class' : 'No project'}</option>{[...new Set([...places, f.project].filter(Boolean))].map(n => <option key={n}>{n}</option>)}</select></label>}
         <Dialog.Close className="sq" aria-label="Close"><X size={18} /></Dialog.Close></header>
       <div className="sheet-body">
-        {open ? <h2 className="big-title">{f.title}</h2> : <textarea className="big-title" aria-label="Name" placeholder="What needs doing?" rows={1} autoFocus={!item} value={f.title} onChange={e => set({ title: e.target.value.replace(/\n/g, ' ') })} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />}
+        {open ? <h2 className="big-title">{topic(f)}</h2> : <textarea className="big-title" aria-label="Name" placeholder="What needs doing?" rows={1} autoFocus={!item} value={f.title} onChange={e => set({ title: e.target.value.replace(/\n/g, ' ') })} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />}
         <fieldset className="choice"><legend>Status</legend><div>{[open ? 'Needs me' : 'To do', 'In progress', 'Later', 'Done'].map(s => <label key={s}><input type="radio" name="status" checked={f.status === s} onChange={() => set({ status: s })} /><span>{s}</span></label>)}</div></fieldset>
-        {open && <label className="line"><span>Next step</span><textarea rows={3} value={f.next} onChange={e => set({ next: e.target.value })} /></label>}
+        {open && <label className="line"><span>What to do</span><textarea rows={3} value={f.next} onChange={e => set({ next: e.target.value })} /></label>}
+        {!open && f.next && <p className="asked">{f.next}</p>}
         <div className="facts">
         <div className="line"><span>Day</span><DayButton value={f.day} onChange={day => set({ day, ...(isDate(day) ? {} : { time: '' }) })} /></div>
         <label className="line"><span>Time</span><TimeField value={f.time} onChange={time => set({ time, ...(time && !isDate(f.day) ? { day: p.today } : {}) })} /></label>
@@ -48,7 +49,7 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
         {f.status === 'Done' && <><label className="line"><span>{item?.tookGuess && !mine ? 'Time taken (estimated)' : 'Time taken'}</span><TookField value={f.took} onChange={took => { set({ took }); setMine(true) }} /></label>
         <div className="line"><span>Finished</span><DoneButton value={f.done} onChange={done => set({ done })} /></div></>}
         <div className="line"><span>Deadline</span><DueButton value={f.due} onChange={due => set({ due })} /></div>
-        {!open && <label className="line"><span>Repeats</span><select value={f.repeat} onChange={e => set({ repeat: e.target.value as Repeat, ...(e.target.value && !isDate(f.day) ? { day: p.today } : {}) })}><option value="">Never</option><option value="Daily">Every day</option><option value="Weekdays">Every weekday</option><option value="Weekly">Every week</option><option value="Monthly">Every month</option></select></label>}
+        {!open && <label className="line"><span>Repeats</span><select value={f.repeat} onChange={e => set({ repeat: e.target.value as Repeat, ...(e.target.value && !isDate(f.day) ? { day: p.today } : {}) })}><option value="">Never</option>{Object.entries(EVERY).map(([v, name]) => <option key={v} value={v}>{name}</option>)}</select></label>}
         </div>
         <ChatPick value={f.chat} near={item?.tab || (f.area === 'Classes' ? 'School' : f.project)} onChange={chat => set({ chat })} />
         {(!open || f.notes) && <label className="line tall"><span>Notes</span>{open ? <BodyText text={f.notes} /> : <textarea rows={6} value={f.notes} onChange={e => set({ notes: e.target.value })} />}</label>}

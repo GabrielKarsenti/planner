@@ -35,7 +35,7 @@ export function BoardsPage() {
   const shown = words ? items.filter(i => `${i.title} ${i.project} ${i.tab} ${i.next}`.toLowerCase().includes(words)) : tab ? items.filter(i => home(i) === tab.name) : items
   const pick = (n: string) => { p.setTab(p.view, n); setFind('') }
   const open = (n?: string) => items.filter(i => i.status !== 'Done' && (n === undefined || home(i) === n)).length
-  const button = (t: Tab) => <button key={t.name} aria-current={t === tab || undefined} onClick={() => pick(t.name)}><span title={t.name}>{t.name}</span>{open(t.name) > 0 && <small>{open(t.name)}</small>}</button>
+  const button = (t: Tab) => <button key={t.name} aria-current={t === tab || undefined} onClick={() => pick(t.name)}><i className="swatch" data-p={t.name} /><span title={t.name}>{t.name}</span>{open(t.name) > 0 && <small>{open(t.name)}</small>}</button>
   const over = tabs.filter(t => past.includes(t.name)), shut = folded && !over.some(t => t === tab)
   return <>
     {school && <div className="strip"><SchoolSync /></div>}

@@ -10,6 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty, Queue
 from chats import ChatTodos
+from voice import Voice
+from colors import Colors
 from gcal import Google
 from handoff import Handoff
 from organize import Organizer
@@ -486,10 +488,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/change": r = V.change(b.get("ops")); G.wake.set()
             elif self.path == "/api/undo": V.take_back(b.get("token")); r = {}; G.wake.set()
             elif self.path == "/api/sort": r = sort_text(str(b.get("text", ""))[:4000])
+            elif self.path == "/api/voice": r = S.do(b)
             elif self.path == "/api/settings": r = save_settings(b); G.wake.set()
             elif self.path == "/api/event": r = G.edit(b)
             elif self.path == "/api/order": r = save_order(b)
-            elif self.path == "/api/send": r = {"send": H.send, "stop": H.stop}[b.get("do")](b); G.wake.set()
+            elif self.path == "/api/send": r = {"send": H.send, "send all": H.send_all, "stop": H.stop}[b.get("do")](b); G.wake.set()
             elif self.path == "/api/open": r = open_file(b)
             elif self.path == "/api/school": X.do(b); r = X.state()
             else: return self.out(404, {})
@@ -527,6 +530,9 @@ def save_settings(b):
         s["dayStart"], s["dayEnd"] = a, z
     if isinstance(b.get("calendars"), dict):
         s["calendars"] = {**s.get("calendars", {}), **{str(k): {"show": bool(v.get("show")), "busy": bool(v.get("busy"))} for k, v in b["calendars"].items()}}
+    if "colors" in b:
+        wrong = HUES.pick(b["colors"])
+        if wrong: raise Bad(wrong)
     if isinstance(b.get("google"), str): s["google"] = b["google"][:200]  # the calendar plans are copied to, "" for the usual one, or "off"
     write(A.data / "settings.json", json.dumps(s, indent=1).encode())
     return s
@@ -551,12 +557,24 @@ def students(cal):
 def names(cal):
     return {"courses": V.courses(), "past": V.past(), "lifestyle": V.lifestyle(), "projects": sorted(set(V.projects()) | {t["project"] for t in T.tabs() if t["project"] and t["group"] not in ("rest", "lifestyle")}), "students": students(cal)}
 
+def colors(items, tabs, named, calendars):
+    """Everything that has a color of its own. The busiest projects choose first, so they look the least alike."""
+    busy = {}
+    for i in items:
+        name = (i["project"] or "Classes") if i["area"] == "Classes" else i["tab"] or i["area"]
+        busy[name] = busy.get(name, 0) + (i["status"] != "Done")
+    rest = [t["name"] for t in tabs] + named["courses"] + named["past"] + ["Classes", "Other events"]
+    cals = {c["title"]: c.get("color", "") for c in calendars if "@" not in c["title"]}
+    return HUES.of(sorted(busy, key=lambda n: (-busy[n], n)) + rest + list(cals), cals)
+
 def state():
     cal = load("calendar.json", {"status": "missing", "calendars": [], "events": []})
     items = V.items()
     cal = {**cal, "events": G.others(cal.get("events", []), items)}
     tabs = T.tabs({i["project"] for i in items if i["area"] != "Classes"}); own = {t["name"] for t in tabs}
-    return {"items": [{**i, "tab": T.of(i, own), "matters": O.weight(i)} for i in items if not i["split"]], "tabs": tabs, "chats": T.talks(), "sent": H.state(items), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "organized": O.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
+    named = names(cal)
+    items = [{**i, "tab": T.of(i, own), "matters": O.weight(i)} for i in items if not i["split"]]
+    return {"items": items, "colors": colors(items, tabs, named, cal["calendars"]), "tabs": tabs, "chats": T.talks(), "sent": H.state(items), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "organized": O.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": named, "vault": V.root.name}
 
 def sort_text(text):
     text = text.strip()
@@ -600,6 +618,8 @@ if __name__ == "__main__":
     G = Google(V, A.data, A.helper, LOCK, lambda: load("settings.json", {}), step, Bad, write)
     C = ChatTodos(V, T, A.data, LOCK, load, write)
     H = Handoff(V, lambda i: T.of(i, {t["name"] for t in T.tabs({i["project"]})}), lambda: T.tabs() and T.names, A.data, LOCK, load, write, Bad, chats=T.folder, talks=A.talks, door=A.door)
+    S = Voice(A.data, Bad)
+    HUES = Colors(A.data / "colors.json", write)
     O = Organizer(V, M, step, A.data, LOCK, load, write, G.others, lambda: load("settings.json", {}))
     O.wake = G.wake.set
     if not A.no_google: O.ready = G.caught_up

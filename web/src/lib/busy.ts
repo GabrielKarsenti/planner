@@ -1,3 +1,4 @@
+import { eventHue, hueOf } from './color'
 import { at, dayLabel, gap, isDate, iso, plus, toMin } from './dates'
 import type { Area, Ev, Item, Names, Settings, State } from './types'
 
@@ -16,18 +17,25 @@ export function eventArea(title: string, calendar: string, n: Names): Area {
   return 'Personal'
 }
 
+/** What an event's own color is saved under. Every day of a repeating event shares it. */
+export const eventKey = (e: { id: string; ext?: string }) => `event:${(e.ext || e.id.split('/')[0]).split('/RID=')[0]}`
+
 export function readEvents(s: State): Ev[] {
   const cals = new Map(s.calendar.calendars.map(c => [c.id, { ...c, ...calendarChoice(c, s.settings) }]))
   return s.calendar.events.flatMap(e => {
     const c = cals.get(e.calendar)
-    if (!c?.show || e.declined) return []
-    return [{ id: e.id, title: e.title, start: new Date(e.start), end: new Date(e.end), allDay: e.allDay, busy: c.busy && !e.free && !e.allDay, area: eventArea(e.title, c.title, s.names), place: e.place, calendar: c.title, can: e.can, repeats: e.repeats, guests: e.guests, home: e.calendar }]
+    if (!c?.show) return []
+    const key = eventKey(e)
+    return [{ id: e.id, title: e.title, start: new Date(e.start), end: new Date(e.end), allDay: e.allDay, busy: c.busy && !e.free && !e.allDay && !e.declined, area: eventArea(e.title, c.title, s.names), hue: s.colors[key] ? key : eventHue(e.title, c.title, eventArea(e.title, c.title, s.names), s.names, s.tabs), key, declined: e.declined, reply: e.reply, canReply: e.canReply, place: e.place, calendar: c.title, can: e.can, repeats: e.repeats, guests: e.guests, home: e.calendar }]
   })
 }
 
+/** What's on now, or comes next today: an event or a task he has accepted. */
+export const nextUp = (d: DayInfo, now: number) => d.blocks.filter(b => b.to > now && b.kind !== 'hint' && b.item?.status !== 'Done' && !b.ev?.declined).sort((a, b) => a.from - b.from)[0]
+
 export const lengthOf = (i: { minutes: number | null }) => i.minutes ?? 30
 export interface Span { from: number; to: number }
-export interface Block extends Span { id: string; title: string; kind: 'event' | 'plan' | 'hint'; area: Area; lane: number; lanes: number; item?: Item; ev?: Ev; /** A later day of a repeating plan. */ again?: boolean }
+export interface Block extends Span { id: string; title: string; kind: 'event' | 'plan' | 'hint'; hue: string; lane: number; lanes: number; item?: Item; ev?: Ev; /** A later day of a repeating plan. */ again?: boolean }
 /** A time the planner suggests for a task that has none. Nothing is saved until you keep it. */
 export interface Hint { item: Item; day: string; from: number; again: boolean }
 export interface Hints { on: Map<string, Hint[]>; has: (i: Item, day: string) => boolean }
@@ -72,14 +80,14 @@ export function dayInfo(day: string, items: Item[], events: Ev[], s: Settings, n
   const again = day >= iso(new Date()) ? items.filter(i => i.status !== 'Done' && comesRound(i, day)) : []
   const todays = events.filter(e => e.start.getTime() < next && e.end.getTime() > zero)
   const min = (d: Date) => { const t = d.getTime(); return t <= zero ? 0 : t >= next ? 1440 : d.getHours() * 60 + d.getMinutes() }
-  const blocks: Block[] = todays.filter(e => !e.allDay).map(e => ({ id: e.id, title: e.title, kind: 'event', area: e.area, from: min(e.start), to: Math.max(min(e.end), min(e.start) + 10), lane: 0, lanes: 1, ev: e }))
-  for (const i of [...items.filter(i => i.day === day), ...again]) if (i.time) blocks.push({ id: i.id, ...(i.day === day ? {} : { again: true }), title: i.title, kind: i.accepted || i.status === 'Done' ? 'plan' : 'hint', area: i.area, from: toMin(i.time), to: Math.min(1440, toMin(i.time) + lengthOf(i)), lane: 0, lanes: 1, item: i })
+  const blocks: Block[] = todays.filter(e => !e.allDay).map(e => ({ id: e.id, title: e.title, kind: 'event', hue: e.hue, from: min(e.start), to: Math.max(min(e.end), min(e.start) + 10), lane: 0, lanes: 1, ev: e }))
+  for (const i of [...items.filter(i => i.day === day), ...again]) if (i.time) blocks.push({ id: i.id, ...(i.day === day ? {} : { again: true }), title: i.title, kind: i.accepted || i.status === 'Done' ? 'plan' : 'hint', hue: hueOf(i), from: toMin(i.time), to: Math.min(1440, toMin(i.time) + lengthOf(i)), lane: 0, lanes: 1, item: i })
   const start = Math.min(z, Math.max(a, now ?? a))
   const spans = join(blocks.filter(b => (b.item ? b.item.status !== 'Done' : b.ev!.busy)).map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from))
   const clip = (b: Block[]) => join(b.map(b => ({ from: Math.max(start, b.from), to: Math.min(z, b.to) })).filter(b => b.to > b.from)), meets = clip(blocks.filter(b => b.ev?.busy)).reduce((n, b) => n + b.to - b.from, 0)
   const here = hints?.on.get(day) ?? [], loose = [...mine, ...again].filter(i => !i.time && !hints?.has(i, day))
   const total = z - start, used = [...loose, ...here.map(h => h.item)].reduce((n, i) => n + lengthOf(i), 0) + spans.reduce((n, b) => n + b.to - b.from, 0)
-  for (const h of here) blocks.push({ id: h.item.id, ...(h.again && { again: true }), title: h.item.title, kind: 'hint', area: h.item.area, from: h.from, to: h.from + slotOf(h.item), lane: 0, lanes: 1, item: h.item })
+  for (const h of here) blocks.push({ id: h.item.id, ...(h.again && { again: true }), title: h.item.title, kind: 'hint', hue: hueOf(h.item), from: h.from, to: h.from + slotOf(h.item), lane: 0, lanes: 1, item: h.item })
   return { day, hints: here, loose, items: mine, again, allDay: todays.filter(e => e.allDay), blocks: lanes(blocks), spans, open: Math.max(0, total - used), over: Math.max(0, used - total), used, total, share: total ? used / total : 1, meets }
 }
 

@@ -2,6 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { CalendarCheck, FileText, MessageCircle, NotebookText, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { suggest } from '../lib/busy'
+import { hueOf } from '../lib/color'
 import { clock, dayLabel, fromMin, isDate } from '../lib/dates'
 import { AREAS, EVERY, shortName, topic, type Area, type Item, type Repeat } from '../lib/types'
 import { usePlanner } from '../store'
@@ -24,6 +25,7 @@ export function EditSheet() {
 
 function Sheet({ item, first }: { item: Item | null; first: Form }) {
   const p = usePlanner(), [start] = useState(first), [f, setF] = useState(first), [mine, setMine] = useState(false), open = item?.kind === 'open'
+  const same = !!item && item.area === f.area && item.project === f.project, hue = hueOf({ area: f.area, project: f.project, tab: same ? item.tab : undefined }, p.state.tabs)
   const set = (c: Partial<Form>) => setF(x => ({ ...x, ...c })), keys = (open ? ['status', 'next', 'day', 'time', 'minutes', 'due', 'chat', 'took', 'done', 'accepted'] : ['title', 'status', 'area', 'project', 'day', 'time', 'minutes', 'due', 'repeat', 'notes', 'chat', 'took', 'done', 'accepted']) as (keyof Form)[]
   const changes = Object.fromEntries(keys.filter(k => f[k] !== start[k] || (k === 'took' && mine && item?.tookGuess)).map(k => [k, f[k]])), dirty = Object.keys(changes).length > 0
   const save = async () => {
@@ -55,8 +57,8 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Enter' && e.metaKey) { e.preventDefault(); save() } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) })
   const places = f.area === 'Classes' ? p.state.names.courses.filter(c => !p.state.names.past?.includes(c)) : f.area === 'Projects' ? p.state.names.projects : f.area === 'Lifestyle' ? p.state.names.lifestyle ?? [] : []
   return (
-    <form data-area={f.area} onSubmit={e => { e.preventDefault(); save() }}>
-      <header><Dialog.Title className="sr">{item ? (open ? 'Open Work' : 'Edit task') : 'New task'}</Dialog.Title>{open ? <Channel item={{ area: f.area, project: f.project }} /> : <label className="area-pick" data-area={f.area}><i>#</i><select aria-label="Area" value={f.area} onChange={e => set({ area: e.target.value as Area, project: '' })}>{AREAS.map(a => <option key={a}>{a}</option>)}</select></label>}
+    <form data-p={hue} onSubmit={e => { e.preventDefault(); save() }}>
+      <header><Dialog.Title className="sr">{item ? (open ? 'Open Work' : 'Edit task') : 'New task'}</Dialog.Title>{open ? <Channel item={{ area: f.area, project: f.project, tab: same ? item?.tab : undefined }} /> : <label className="area-pick" data-p={hue}><i>#</i><select aria-label="Area" value={f.area} onChange={e => set({ area: e.target.value as Area, project: '' })}>{AREAS.map(a => <option key={a}>{a}</option>)}</select></label>}
         {!open && places.length > 0 && <label className="area-pick"><select aria-label={f.area === 'Classes' ? 'Class' : 'Project'} value={f.project} onChange={e => set({ project: e.target.value })}><option value="">{f.area === 'Classes' ? 'No class' : 'No project'}</option>{[...new Set([...places, f.project].filter(Boolean))].map(n => <option key={n}>{n}</option>)}</select></label>}
         <Dialog.Close className="sq" aria-label="Close"><X size={18} /></Dialog.Close></header>
       <div className="sheet-body">

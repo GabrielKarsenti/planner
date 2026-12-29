@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { cardsIn, columnOf, placeBetween, statusFor } from './board'
-import { dayInfo, lightest, readEvents } from './busy'
+import { dayInfo, eventKey, lightest, nextUp, readEvents } from './busy'
+import { forClaude } from './sent'
 import { clock, dayLabel, dueLabel, long, nearby, readLength, readTime, roughly, short } from './dates'
 import { checkModel, quickAdd, resolve, splitRough } from './parse'
 import type { Ev, Item, State } from './types'
@@ -46,7 +47,7 @@ describe('plain text', () => {
 })
 
 const item = (o: Partial<Item>): Item => ({ id: 'plan/x.md', kind: 'plan', title: 'x', status: 'To do', area: 'Personal', project: '', day: '2026-12-28', time: '', minutes: 60, size: '', due: '', accepted: '', repeat: '', next: '', chat: '', notes: '', path: '', done: '', source: '', took: null, tookGuess: false, guessed: false, tab: '', ...o })
-const ev = (a: string, b: string, o: Partial<Ev> = {}): Ev => ({ id: a, title: 'e', start: new Date(`2026-12-28T${a}`), end: new Date(`2026-12-28T${b}`), allDay: false, busy: true, area: 'Personal', place: '', calendar: '', ...o })
+const ev = (a: string, b: string, o: Partial<Ev> = {}): Ev => ({ id: a, title: 'e', start: new Date(`2026-12-28T${a}`), end: new Date(`2026-12-28T${b}`), allDay: false, busy: true, area: 'Personal', hue: 'Other events', key: `event:${a}`, place: '', calendar: '', ...o })
 const s = { dayStart: 8, dayEnd: 20, calendars: {} }
 describe('how busy a day is', () => {
   it('counts overlapping events once', () => expect(dayInfo('2026-12-28', [], [ev('10:00', '12:00'), ev('11:00', '13:00')], s).open).toBe(720 - 180))
@@ -58,7 +59,7 @@ describe('how busy a day is', () => {
   it('keeps finished plans on the calendar without counting their time', () => { const i = dayInfo('2026-12-28', [item({ time: '10:00', status: 'Done' })], [], s); expect([i.blocks.length, i.open]).toEqual([1, 720]) })
   it('picks the lightest day before a deadline', () => expect(lightest('2026-12-27', '2026-12-31', d => ({ '2026-12-27': 100, '2026-12-28': 300, '2026-12-29': 600, '2026-12-30': 610, '2026-12-31': 900 })[d]!)).toBe('2026-12-29'))
   it('leaves availability calendars out', () => {
-    const st = { calendar: { calendars: [{ id: '1', title: 'Tutoring Availibity', source: '', extra: false, color: '' }, { id: '2', title: 'Me', source: '', extra: false, color: '' }], events: ['1', '2'].map(c => ({ id: c, title: 'Jordan tutoring', start: '2026-12-28T10:00:00Z', end: '2026-12-28T11:00:00Z', allDay: false, calendar: c, free: false, declined: false, place: '' })) }, settings: s, names } as unknown as State
+    const st = { colors: {}, calendar: { calendars: [{ id: '1', title: 'Tutoring Availibity', source: '', extra: false, color: '' }, { id: '2', title: 'Me', source: '', extra: false, color: '' }], events: ['1', '2'].map(c => ({ id: c, title: 'Jordan tutoring', start: '2026-12-28T10:00:00Z', end: '2026-12-28T11:00:00Z', allDay: false, calendar: c, free: false, declined: false, place: '' })) }, tabs: [], settings: s, names } as unknown as State
     expect(readEvents(st).map(e => [e.id, e.busy, e.area])).toEqual([['2', true, 'Tutoring']])
   })
 })
@@ -116,4 +117,24 @@ describe('time taken', () => {
   it('reads typed lengths', () => { for (const [t, m] of [['45', 45], ['45m', 45], ['2h', 120], ['1.5h', 90], ['1h 20m', 80], ['1h20', 80], ['1:20', 80], ['about 2 hours', 120], ['.5', 30], ['0', null], ['soon', null]] as const) expect(readLength(t), t).toBe(m) })
   it('writes them short', () => expect([5, 60, 80, 600].map(short)).toEqual(['5m', '1h', '1h 20m', '10h']))
   it('offers lengths around the plan', () => { expect(nearby(60)).toEqual([30, 60, 90, 120]); expect(nearby(5)).toEqual([5, 10]); expect(nearby(480)).toEqual([240, 480, 720, 960]) })
+})
+
+describe('events he answered or colored', () => {
+  const raw = (o: Partial<State['calendar']['events'][number]>) => ({ id: 'A/1767000000', title: 'Meeting', start: '2026-12-28T15:00:00Z', end: '2026-12-28T16:00:00Z', allDay: false, calendar: 'c', free: false, declined: false, place: '', ...o })
+  const read = (e: Parameters<typeof raw>[0], colors: State['colors'] = {}) => readEvents({ colors, calendar: { status: 'ok', calendars: [{ id: 'c', title: 'Work', source: '', extra: false, color: '' }], events: [raw(e)] }, settings: { dayStart: 8, dayEnd: 20, calendars: {} }, names: { courses: [], projects: [], students: [] }, tabs: [] } as unknown as State)[0]
+  it('keeps one he said no to, without taking up time', () => expect(read({ declined: true })).toMatchObject({ busy: false, declined: true }))
+  it('shares a color across the days of a repeating event', () => {
+    expect(eventKey({ id: 'A/1', ext: 'x@google.com/RID=77' })).toBe(eventKey({ id: 'B/2', ext: 'x@google.com' }))
+    expect(eventKey({ id: 'A/1' })).toBe('event:A')
+    expect(read({}).hue).toBe('Work')
+    expect(read({}, { 'event:A': { color: '#112233', own: true } }).hue).toBe('event:A')
+  })
+  it('knows what comes next', () => {
+    const e = [ev('10:00', '11:00'), ev('09:00', '09:30', { declined: true, busy: false }), ev('12:00', '13:00')], d = dayInfo('2026-12-28', [], e, s)
+    expect([nextUp(d, 540)?.id, nextUp(d, 630)?.id, nextUp(d, 700)?.id, nextUp(d, 900)?.id]).toEqual(['10:00', '10:00', '12:00', undefined])
+  })
+})
+describe('tasks for Claude', () => {
+  const says = (next: string) => forClaude({ title: 'P - T', kind: 'open', status: 'Needs me', next })
+  it('finds the ones that ask for it', () => expect(['Ask Claude to renew it.', 'Tell Claude to install it', 'Send the photo to Claude', 'Read what Claude wrote', 'Tell Claude yes or no to it', 'Decide, then have Claude do it'].map(says)).toEqual([true, true, true, false, false, false]))
 })

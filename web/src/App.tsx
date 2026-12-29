@@ -1,14 +1,17 @@
 import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, pointerWithin, rectIntersection, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type Modifier } from '@dnd-kit/core'
 import { memo, useEffect, useRef, useState, type ContextType } from 'react'
 import { Toaster } from 'sonner'
-import { fromMin, plus } from './lib/dates'
+import { fromMin } from './lib/dates'
 import type { Column } from './lib/board'
+import { hueOf, paint } from './lib/color'
 import { shortName, type Ev, type Item } from './lib/types'
 import { PlannerProvider, usePlanner } from './store'
 import { SlotContext } from './ui/Board'
 import { EditSheet } from './ui/Edit'
 import { WritePlans } from './ui/Composer'
 import { EventSheet } from './ui/Event'
+import { Menu } from './ui/Menu'
+import { SendSeveral } from './ui/Several'
 import { BoardsPage, WeekPage } from './ui/Pages'
 import { AimContext } from './ui/Timeline'
 import { Top } from './ui/Top'
@@ -39,8 +42,8 @@ export const App = () => <PlannerProvider><Shell /></PlannerProvider>
 
 function Shell() {
   const p = usePlanner(), pointer = useRef(0)
-  const [held, setHeld] = useState<{ title: string; area: string; minutes: number | null } | null>(null)
-  const [aim, setAim] = useState<{ day: string; minute: number } | null>(null), target = aim && held ? { ...aim, length: held.minutes ?? 30, area: held.area } : null
+  const [held, setHeld] = useState<{ title: string; hue: string; minutes: number | null } | null>(null)
+  const [aim, setAim] = useState<{ day: string; minute: number } | null>(null), target = aim && held ? { ...aim, length: held.minutes ?? 30, hue: held.hue } : null
   const [slot, setSlot] = useState<ContextType<typeof SlotContext>>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor))
 
@@ -51,7 +54,7 @@ function Shell() {
       if (e.key === '/') { e.preventDefault(); p.setWriting(true) }
       if (e.key === 'a') { const add = document.querySelector<HTMLElement>('.page .add'); if (add) { e.preventDefault(); add.click() } }
       if (e.shiftKey && e.key === ' ') { e.preventDefault(); p.setDay(p.today) }
-      if (e.shiftKey && document.querySelector('.timeline') && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); p.setDay(plus(p.day, e.key === 'ArrowLeft' ? -7 : 7)) }
+      if (e.shiftKey && document.querySelector('.hours-week') && /^Arrow(Left|Right)$/.test(e.key)) { e.preventDefault(); p.step(e.key === 'ArrowLeft' ? -1 : 1) }
     }
     addEventListener('pointermove', track); addEventListener('keydown', key)
     return () => { removeEventListener('pointermove', track); removeEventListener('keydown', key) }
@@ -80,7 +83,7 @@ function Shell() {
     ? { ...transform, x: transform.x + (activatorEvent as PointerEvent).clientX - draggingNodeRect.left + 10, y: transform.y + (activatorEvent as PointerEvent).clientY - draggingNodeRect.top + 10 } : transform)
   return (
     <DndContext sensors={sensors} collisionDetection={over}
-      onDragStart={e => { const { item, ev } = (e.active.data.current ?? {}) as Dragged; setHeld(ev ? { title: ev.title, area: ev.area, minutes: Math.round((+ev.end - +ev.start) / 60000) } : item ? { title: shortName(item), area: item.area, minutes: item.minutes } : null) }} onDragCancel={() => { setHeld(null); setAim(null); setSlot(null) }}
+      onDragStart={e => { const { item, ev } = (e.active.data.current ?? {}) as Dragged; setHeld(ev ? { title: ev.title, hue: ev.hue, minutes: Math.round((+ev.end - +ev.start) / 60000) } : item ? { title: shortName(item), hue: hueOf(item, p.state.tabs), minutes: item.minutes } : null) }} onDragCancel={() => { setHeld(null); setAim(null); setSlot(null) }}
       onDragMove={e => { const s = spot(e); setAim(old => (old?.day === s?.day && old?.minute === s?.minute ? old : s))
         const { item } = (e.active.data.current ?? {}) as Dragged, id = item?.id, l = id ? landing(e, id) : null
         setSlot(old => (old?.column === l?.column && old?.index === l?.index ? old : l ? { column: l.column, index: l.index, id: id!, height: e.active.rect.current.initial?.height ?? 60 } : null)) }}
@@ -91,24 +94,26 @@ function Shell() {
         if (data.ev) {
           const [kind, day] = String(e.over.id).split('|')
           if (s) p.moveEvent(data.ev, s.day, s.minute)
-          else if (kind === 'day') p.moveEvent(data.ev, day)
+          else if (kind === 'day' || kind === 'cell') p.moveEvent(data.ev, day)
           return
         }
         if (!data.item) return
         if (l) return p.place(data.item, l.column as Column, l.before, l.after)
         const [kind, day] = String(e.over.id).split('|')
         if (s) p.move(data.item, s.day, fromMin(s.minute))
+        else if (kind === 'cell') p.move(data.item, day) // another day of the month, same time
         else if (kind === 'day') p.move(data.item, day, '') // the top of a day: any time that day
         else if (kind === 'off' && data.onCalendar) p.move(data.item, day, '') // back onto the list
       }}>
       <SlotContext value={slot}><AimContext value={target}>
+        <style>{paint(p.state.colors)}</style>
         <div className={held ? 'app dragging' : 'app'}>
           <Screen />
         </div>
-        <EditSheet /><EventSheet /><WritePlans />
-        <DragOverlay dropAnimation={null} modifiers={[underPointer]}>{held && <div className="held" data-area={held.area}><i className="ring" />{held.title}</div>}</DragOverlay>
+        <SendSeveral /><EditSheet /><EventSheet /><WritePlans /><Menu />
+        <DragOverlay dropAnimation={null} modifiers={[underPointer]}>{held && <div className="held" data-p={held.hue}><i className="ring" />{held.title}</div>}</DragOverlay>
       </AimContext></SlotContext>
-      <Toaster position="bottom-center" visibleToasts={1} duration={6000} toastOptions={{ className: 'toast' }} />
+      <Toaster position="bottom-center" offset={p.picked ? 84 : undefined} visibleToasts={1} duration={6000} toastOptions={{ className: 'toast' }} />
     </DndContext>
   )
 }

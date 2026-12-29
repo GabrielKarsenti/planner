@@ -7,6 +7,7 @@ import type { Area, Item, Tab } from '../lib/types'
 import { usePlanner } from '../store'
 import { AddTask } from './Bits'
 import { Row } from './Row'
+import { Select } from './Several'
 
 /** The list beside the calendar. Dropping a task anywhere on it takes the task off the calendar. */
 function Pane({ to, children }: { to: string; children: ReactNode }) {
@@ -50,6 +51,7 @@ export function Assignments({ items, project }: { items: Item[]; project: string
   return (
     <Pane to="">
       <AddTask area="Classes" project={project || undefined} />
+      <Select short />
       {!mine.length && <p className="empty">No assignments right now. New ones come in from Canvas and Gradescope, or add your own, such as “ENGR 110 reading due Tuesday”.</p>}
       <Group name="Overdue" items={within('', p.today)} late />
       <Group name="Due this week" items={within(p.today, end)} />
@@ -79,6 +81,7 @@ export function Everything() {
     <Pane to="This week">
       <AddTask />
       <Moved />
+      <Select />
       {!p.live.length && <p className="empty">Nothing to do. Add a task above, or press Write plans.</p>}
       <Group name="Today" items={today} show={['time']} />
       <Group name="Tomorrow" items={tomorrow} show={['time']} />
@@ -97,6 +100,7 @@ export function ProjectTasks({ items, tab, area }: { items: Item[]; tab?: Tab; a
   return (
     <Pane to="">
       <AddTask area={tab?.area ?? area} project={tab?.project} />
+      <Select short />
       {!live.length && <p className="empty">Nothing open here.</p>}
       {(['To do', 'In progress', 'Later'] as const).map(c => <Group key={c} name={c} items={cardsIn(live, c, p.state.order)} plain={!!tab} />)}
     </Pane>

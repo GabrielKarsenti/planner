@@ -1,6 +1,7 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import { createContext, Fragment, useContext, useState } from 'react'
 import { CalendarDays, Repeat2 } from 'lucide-react'
+import { hueOf } from '../lib/color'
 import { cardsIn, COLUMNS, type Column } from '../lib/board'
 import { clock, dayLabel, isDate, short } from '../lib/dates'
 import { shortName, under, type Item, type Tab } from '../lib/types'
@@ -41,10 +42,10 @@ function Card({ item, label }: { item: Item; label: string }) {
   const p = usePlanner(), { setNodeRef, listeners, attributes, isDragging } = useDraggable({ id: `card-${item.id}`, data: { item, card: true } }), done = item.status === 'Done'
   const day = item.day && !done ? dayLabel(item.day, p.today) : '', facts = day || item.chat || (p.state.sent[item.id] && !done) || item.minutes || item.took || done || (item.due && !done) || item.repeat
   return (
-    <article ref={setNodeRef} className="card" data-card={item.id} data-area={item.area} data-done={done || undefined} data-held={isDragging || undefined} {...listeners}>
+    <article ref={setNodeRef} className="card" data-card={item.id} data-p={hueOf(item)} data-picked={p.picked?.includes(item.id) || undefined} onContextMenu={p.menuFor({ item })} data-done={done || undefined} data-held={isDragging || undefined} {...listeners}>
       {label && <span className="tag">{label}</span>}
       <CheckOff item={item} />
-      <button className="card-main" {...attributes} role="button" aria-roledescription="draggable card" onClick={() => p.edit({ item })}>
+      <button className="card-main" {...attributes} role="button" aria-roledescription="draggable card" onClick={e => p.tap(item, e)}>
         <span className="title">{shortName(item)}</span>
         {under(item) && <span className="next">{under(item)}</span>}
       </button>

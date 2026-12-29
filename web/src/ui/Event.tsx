@@ -24,8 +24,8 @@ function Sheet({ ev, moved }: { ev: Ev; moved?: EventChange }) {
   const c: EventChange = { ...(title.trim() !== ev.title && { title: title.trim() }), ...(place.trim() !== ev.place && { place: place.trim() }), ...((times.start !== was.start || times.end !== was.end) && times) }, dirty = Object.keys(c).length > 0, ok = !!title.trim() && !!day && !!time
   const save = async () => { if (ok && dirty && await p.changeEvent(ev, c, `Saved “${title.trim()}” in your calendar`)) p.edit(null) }
   return (
-    <form data-area={ev.area} onSubmit={e => { e.preventDefault(); save() }}>
-      <header><Dialog.Title className="sr">Calendar event</Dialog.Title><span className="channel" data-area={ev.area}>{ev.calendar}</span><Dialog.Close className="sq" aria-label="Close"><X size={18} /></Dialog.Close></header>
+    <form data-p={ev.hue} onSubmit={e => { e.preventDefault(); save() }}>
+      <header><Dialog.Title className="sr">Calendar event</Dialog.Title><span className="channel" data-p={ev.hue}>{ev.calendar}</span><Dialog.Close className="sq" aria-label="Close"><X size={18} /></Dialog.Close></header>
       <div className="sheet-body">
         <textarea className="big-title" aria-label="Name" rows={1} value={title} onChange={e => setTitle(e.target.value.replace(/\n/g, ' '))} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); save() } }} />
         <div className="facts">

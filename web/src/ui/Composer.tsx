@@ -3,10 +3,11 @@ import { format } from 'date-fns'
 import { ArrowLeft, Search, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { daysFrom, lightest } from '../lib/busy'
+import { hueOf } from '../lib/color'
 import { change, edits, fill, fromItem, NOTHING, placeOf, type Pick, type Row } from '../lib/compose'
 import { at, dayLabel, dueLabel, isDate, plus } from '../lib/dates'
 import { checkModel, land, resolve, splitRough } from '../lib/parse'
-import { AREAS, EVERY, shortName, type Op } from '../lib/types'
+import { AREAS, EVERY, shortName, type Area, type Op } from '../lib/types'
 import { usePlanner } from '../store'
 import { Fill, freeWords } from './Bits'
 import { DayButton, DueButton, LengthSelect, TimeField } from './When'
@@ -23,10 +24,10 @@ export function WritePlans() {
 
 /** Any class, project or area, in one list. */
 function PlaceSelect({ value, blank, onChange }: { value: string; blank?: string; onChange: (v: string) => void }) {
-  const { names } = usePlanner().state, groups = [['Classes', names.courses.filter(c => !names.past?.includes(c))], ['Projects', names.projects], ['Lifestyle', names.lifestyle ?? []]] as const
+  const { names, tabs } = usePlanner().state, [area, project] = value.split('|'), groups = [['Classes', names.courses.filter(c => !names.past?.includes(c))], ['Projects', names.projects], ['Lifestyle', names.lifestyle ?? []]] as const
   const known = AREAS.some(a => value === `${a}|`) || groups.some(([a, l]) => l.some(n => value === `${a}|${n}`))
   return (
-    <label className="area-pick" data-area={value.split('|')[0] || undefined}><i>#</i><select aria-label="Class or project" value={value} onChange={e => onChange(e.target.value)}>
+    <label className="area-pick" data-p={value ? hueOf({ area: area as Area, project: project ?? '' }, tabs) : undefined}><i>#</i><select aria-label="Class or project" value={value} onChange={e => onChange(e.target.value)}>
       {(blank || !value) && <option value="">{blank ?? 'Mixed'}</option>}
       {value && !known && <option value={value}>{value.split('|')[1]}</option>}
       <optgroup label="General">{AREAS.map(a => <option key={a} value={`${a}|`}>{a}</option>)}</optgroup>
@@ -38,8 +39,8 @@ function PlaceSelect({ value, blank, onChange }: { value: string; blank?: string
 /** Write new plans, pick tasks you already have, or both. Then check them and add them. */
 function Composer() {
   const p = usePlanner(), here = p.here, box = useRef<HTMLTextAreaElement>(null), add = useRef<HTMLButtonElement>(null), turn = useRef(0)
-  const [text, setText] = useState(() => sessionStorage.plans ?? ''), [pick, setPick] = useState<Pick>(NOTHING), [had, setHad] = useState<string[]>([]), [find, setFind] = useState('')
-  const [rows, setRows] = useState<Row[] | null>(null), [on, setOn] = useState<number[]>([]), [wait, setWait] = useState(false), [note, setNote] = useState('')
+  const [text, setText] = useState(() => p.spoken?.text ?? sessionStorage.plans ?? ''), [pick, setPick] = useState<Pick>(NOTHING), [had, setHad] = useState<string[]>([]), [find, setFind] = useState('')
+  const [rows, setRows] = useState<Row[] | null>(() => p.spoken?.rows ?? null), [on, setOn] = useState<number[]>([]), [wait, setWait] = useState(false), [note, setNote] = useState('')
   const place = pick.place ?? (here ? placeOf(here) : '')
 
   const yours = p.live.filter(i => i.status !== 'Done' && !i.time && !i.repeat).sort((a, b) => +(b.tab === here?.name) - +(a.tab === here?.name) || (a.due || '9').localeCompare(b.due || '9'))
@@ -86,6 +87,7 @@ function Composer() {
   const same = <T,>(get: (r: Row) => T, none: T) => { const all = (rows ?? []).filter((_, n) => hit(n)).map(get); return all.length && all.every(v => v === all[0]) ? all[0] : none }
   const now: Pick = rows ? { place: same(placeOf, ''), day: same(r => r.day, ''), time: same(r => r.time, ''), minutes: same(r => r.minutes, null), due: same(r => r.due, '') } : { ...pick, place }
 
+  useEffect(() => { p.setSpoken(null) }, []) // they are in this window now
   useEffect(() => { sessionStorage.plans = text }, [text])
   const keys = (e: React.KeyboardEvent) => {
     if (!e.currentTarget.contains(e.target as Node)) return // a day or deadline list handles its own keys

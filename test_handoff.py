@@ -79,6 +79,47 @@ class Send(unittest.TestCase):
             time.sleep(.1)
         self.assertTrue(self.item()["chat"])
 
+    def group(self):
+        ids = [self.id, self.add("Off Pillow - Logo", "Off Pillow"), self.add("Insomnia - Test", "Insomnia")]
+        self.assertEqual(self.h.send_all({"ids": ids + ids[:1]}), {"place": "", "sent": 3})
+        where, words, folder = self.link()
+        self.assertEqual((len(self.calls), where, folder), (1, "claude://code/new", str(self.root / "v")))
+        codes = [self.h.all()[i]["job"] for i in ids]
+        self.assertEqual(len(set(codes)), 3)
+        for c in codes: self.assertEqual(words.count(f"Planner task {c}"), 1)
+        for w in ("1. Domain\n", "3. Test\n", f"Folder: {self.root}/p/Insomnia", "What to do: Renew it."): self.assertIn(w, words)
+        return ids, words, codes
+
+    def test_several_go_in_one_message(self):
+        ids, words, codes = self.group()
+        self.assertEqual({self.h.state(self.v.items())[i]["state"] for i in ids}, {"waiting"})
+        self.chat(words); self.h.match()
+        self.assertEqual({self.h.state(self.v.items())[i]["state"] for i in ids}, {"waiting"})  # the chat that starts the others isn't the chat for any task
+        self.chat(f"Domain\nPlanner task {codes[0]}", "local_22222222-2222-4333-8444-555555555555"); self.h.match()
+        self.assertTrue(self.item()["chat"].endswith("22222222-2222-4333-8444-555555555555")); self.assertEqual(self.h.item(ids[1])["chat"], "")
+
+    def test_one_chat_that_does_them_all(self):
+        ids, words, _ = self.group()
+        self.h.keep(ids[0], {**self.h.all()[ids[0]], "at": int(time.time() * 1000) - 700_000})
+        self.chat(words, made=time.time() * 1000 - 650_000); self.h.match()
+        self.assertTrue(self.item()["chat"].endswith(SESSION))
+
+    def test_several_from_one_project_open_its_folder(self):
+        self.h.send_all({"ids": [self.id, self.add("Off Pillow - Logo", "Off Pillow")]}); self.assertEqual(self.link()[2], str(self.root / "p/Off Pillow"))
+
+    def test_several_refuses_and_changes_nothing(self):
+        two = self.add("Off Pillow - Logo", "Off Pillow")
+        for ids in ([], "x", [self.id, 5], [self.id, "open/nope.md"], [str(n) for n in range(11)]):
+            with self.assertRaises(server.Bad): self.h.send_all({"ids": ids})
+        self.out.returncode = 1
+        with self.assertRaises(server.Bad): self.h.send_all({"ids": [self.id, two]})
+        self.assertEqual((self.h.all(), self.h.starting), ({}, set()))
+
+    def test_ten_long_ones_still_fit(self):
+        ids = [self.add(f"Off Pillow - Long {n}", "Off Pillow") for n in range(10)]
+        for i in ids: p = self.root / "v/Open Work/Open Items" / i[5:]; p.write_text(p.read_text().replace("Renew it.", "Write “café” " * 300))
+        self.assertEqual(self.h.send_all({"ids": ids})["sent"], 10); self.assertLessEqual(len(self.link()[1]), 14000)
+
     def test_failed_start_changes_nothing(self):
         self.out = SimpleNamespace(returncode=1, stdout="", stderr="")
         with self.assertRaisesRegex(server.Bad, "didn't open"): self.h.send({"id": self.id, "to": "claude"})

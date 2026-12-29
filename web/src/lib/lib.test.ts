@@ -30,6 +30,7 @@ describe('plain text', () => {
     ['I may visit grandma', { title: 'I may visit grandma', day: '' }],
     ['call the bank in 2 hours', { title: 'Call the bank', day: '2026-12-27', time: '18:00', minutes: null }],
     ['run for 45 minutes tonight', { title: 'Run', day: '2026-12-27', minutes: 45, time: '' }],
+    ['call the bank 2pm 20m', { title: 'Call the bank', time: '14:00', minutes: 20 }],
     ['pack for the flight next week', { title: 'Pack for the flight', day: '2026-12-28' }],
     ['write essay for an hour and a half on saturday morning', { title: 'Write essay', day: '2027-01-02', minutes: 90, time: '' }],
   ]

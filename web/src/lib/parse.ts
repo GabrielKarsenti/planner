@@ -12,10 +12,10 @@ const nextDay = (ref: Date, i: number) => { for (let n = 0; n < 7; n++) { const 
 const dayIndex = (w: string) => DAYS.findIndex(d => d.startsWith(w.toLowerCase().slice(0, 3)))
 
 function duration(s: string): [string, number | null] {
-  const m = /(?<!\bin )(?<!\bin about )(?:\b(?:for|about|takes?|around|like)\s+|~\s*)*(?:\b(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)(?:\s*(?:and\s+)?(\d{1,2})\s*(?:minutes?|mins?|m)?)?\b|\b(\d{1,3})\s*(?:-\s*)?(?:minutes?|mins?)\b|\b(half an hour|half hour|an hour and a half|an hour|one hour|two hours|three hours)\b)/i.exec(s)
+  const m = /(?<!\bin )(?<!\bin about )(?:\b(?:for|about|takes?|around|like)\s+|~\s*)*(?:\b(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)(?:\s*(?:and\s+)?(\d{1,2})\s*(?:minutes?|mins?|m)?)?\b|\b(\d{1,3})\s*(?:-\s*)?(?:minutes?|mins?)\b|\b(\d{2})m\b|\b(half an hour|half hour|an hour and a half|an hour|one hour|two hours|three hours)\b)/i.exec(s)
   if (!m) return [s, null]
   const words: Record<string, number> = { 'half an hour': 30, 'half hour': 30, 'an hour and a half': 90, 'an hour': 60, 'one hour': 60, 'two hours': 120, 'three hours': 180 }
-  const n = m[4] ? words[m[4].toLowerCase()] : m[3] ? +m[3] : +m[1] * 60 + +(m[2] ?? 0)
+  const n = m[5] ? words[m[5].toLowerCase()] : m[3] || m[4] ? +(m[3] ?? m[4]) : +m[1] * 60 + +(m[2] ?? 0)
   return n >= 5 && n <= 1440 ? [s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length), Math.round(n)] : [s, null]
 }
 

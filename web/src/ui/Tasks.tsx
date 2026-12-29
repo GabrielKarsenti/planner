@@ -2,7 +2,7 @@ import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useDroppable } from '@dnd-kit/core'
 import { cardsIn } from '../lib/board'
 import { byDue, byTime, inOrder, listOf, LISTS, planned, type List } from '../lib/busy'
-import { gap, plus, sundayOf } from '../lib/dates'
+import { clock, gap, plus, sundayOf } from '../lib/dates'
 import type { Area, Item, Tab } from '../lib/types'
 import { usePlanner } from '../store'
 import { AddTask } from './Bits'
@@ -71,6 +71,17 @@ function Moved() {
   return <p className="moved" title={o.moved.map(m => m.title).join('\n')}><span>Moved {[on && `${tasks(on)} forward`, off && `${tasks(off)} back to this list`].filter(Boolean).join(' and ')}</span><button onClick={() => p.undoMoves(o.undo)}>Undo</button></p>
 }
 
+/** What the planner saw him finish, with a way back, and up to three it isn't sure of. */
+function Noticed() {
+  const p = usePlanner(), n = p.state.noticed
+  if (!n) return null
+  const list = (how: string) => { const t = n.items.filter(i => i.how === how); return t.length ? `${how === 'checked' ? 'Checked off' : 'Added as done:'} “${t[0].title}”${t.length > 1 ? ` and ${t.length - 1} more` : ''}` : '' }
+  return <>
+    {!!n.undo && !!n.items.length && <p className="moved" title={n.items.map(i => `${i.title}\n“${i.why}”`).join('\n\n')}><span>{[list('checked'), list('added')].filter(Boolean).join('. ')}</span><button onClick={() => p.undoMoves(n.undo)}>Undo</button></p>}
+    {n.maybe.map(m => <div key={m.id} className="moved ask" role="group" aria-label={`Did you do this? ${m.title}`} title={`“${m.why}”`}><span><b>Did you do this?</b> {m.title}</span><button onClick={() => p.answer(m.id, true)}>Yes, {clock(m.ended)}</button><button onClick={() => p.answer(m.id, false)}>Not yet</button></div>)}
+  </>
+}
+
 const EMPTY: Record<List, string> = { 'To do soon': 'Nothing waiting. Drag a task here to take it off the calendar.', 'To do later': 'Drag a task here to put it off.', Tentative: 'For what waits on a reply or may not happen.' }
 /** How many tasks a list shows at first, so all three stay within reach. */
 const FIRST = 6
@@ -92,6 +103,7 @@ export function Everything() {
     <Pane to="">
       <AddTask />
       <Moved />
+      <Noticed />
       <Select />
       {LISTS.map(l => <Waiting key={l} name={l} items={left.filter(i => listOf(i, p.today) === l)} />)}
     </Pane>

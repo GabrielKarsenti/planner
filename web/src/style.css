@@ -89,6 +89,11 @@ main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: colu
 .moved { display: flex; align-items: center; gap: 8px; margin: 10px 2px 0; font-size: .8125rem; color: var(--soft) }
 .moved button { font-weight: 600; color: var(--text) }
 .moved button:hover { text-decoration: underline }
+.moved span { min-width: 0; overflow-wrap: anywhere }
+.moved button { flex: none; min-height: 28px }
+.ask { flex-wrap: wrap; row-gap: 0; column-gap: 14px; justify-content: flex-start }
+.ask span { flex: 1 0 100% }
+.ask b { font-weight: 600; color: var(--text) }
 .bunch h2 { display: flex; align-items: center; gap: 7px; min-height: 28px; margin: 14px 0 4px; padding-left: 2px; color: var(--text) }
 .bunch h2[data-late] { color: var(--late) }
 .bunch h2 small { font-size: .75rem; font-weight: 500; color: var(--faint) }

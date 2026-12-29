@@ -238,13 +238,15 @@ function usePlannerState() {
   }, [state, change, finish, load])
   /** Puts back what the planner moved this morning. */
   const undoMoves = useCallback(async (token: string) => { try { await api('/api/undo', { token }); toast('Put everything back where it was', { id: 'said', action: undefined, description: undefined }) } catch (e) { toast.error((e as Error).message) } finally { load() } }, [load])
+  /** His answer to “Did you do this?”. */
+  const answer = useCallback(async (id: string, yes: boolean) => { try { await api('/api/notice', { id, yes }); if (yes) toast('Checked it off', { id: 'said', action: undefined, description: undefined }) } catch (e) { toast.error((e as Error).message) } finally { load() } }, [load])
   const openFile = useCallback(async (id: string, link: string) => { try { await api('/api/open', { id, link }) } catch (e) { toast.error((e as Error).message) } }, [])
   const saveSettings = useCallback(async (b: unknown) => { try { await api('/api/settings', b); await load() } catch (e) { toast.error((e as Error).message) } }, [load])
   const voice = useCallback(<T,>(b: Record<string, unknown>) => api<T>('/api/voice', b), [])
   const sort = useCallback((text: string) => api<{ by: 'model' | 'rules'; items: { words: string; area: string; minutes: number }[] }>('/api/sort', { text }), [])
 
   if (!state || !derived) return { ready: false as const, lost, load }
-  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, span, setSpan, step, today, now, editing, edit: setEditing, writing, setWriting, spoken, setSpoken, voice, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, fixRound, move, shelve, keep, undoMoves, hints: derived.hints, send, sendAll, picked, setPicked, pick, tap, menu, openMenu, menuFor, reply, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
+  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, span, setSpan, step, today, now, editing, edit: setEditing, writing, setWriting, spoken, setSpoken, voice, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, fixRound, move, shelve, keep, answer, undoMoves, hints: derived.hints, send, sendAll, picked, setPicked, pick, tap, menu, openMenu, menuFor, reply, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
 }
 export type Planner = Extract<ReturnType<typeof usePlannerState>, { ready: true }>
 const Ctx = createContext<Planner | null>(null)

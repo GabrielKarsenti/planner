@@ -15,6 +15,7 @@ from colors import Colors
 from gcal import Google
 from handoff import Handoff
 from organize import Organizer
+from phone import PORT as PHONE_PORT, Phone
 from school import School
 from sections import CONFIG, Sections
 
@@ -616,6 +617,7 @@ if __name__ == "__main__":
     p.add_argument("--claude", type=Path, default=CONFIG, help="the Claude app's settings file, for the project tabs")
     p.add_argument("--talks", type=Path, default=HOME / ".claude/projects", help="where Claude keeps its chats, to find the one a task was sent to")
     p.add_argument("--door", type=Path, default=HOME / "Library/Application Support/Swoop/ask.sock", help="where Swoop takes requests")
+    p.add_argument("--phone-port", type=int, default=PHONE_PORT, help="where the iPhone app's requests arrive, once phone.json names an owner")
     p.add_argument("--canvas", default="https://canvas.instructure.com")
     p.add_argument("--gradescope", default="https://www.gradescope.com")
     A = p.parse_args()
@@ -639,4 +641,6 @@ if __name__ == "__main__":
     threading.Thread(target=H.keep_matched, daemon=True).start()
     threading.Thread(target=O.keep_tidy, daemon=True).start()
     if not A.no_google: threading.Thread(target=G.keep_synced, daemon=True).start()
+    try: Phone(V, state, G.wake.set, A.data, LOCK, load, write, Bad).start(A.phone_port)
+    except OSError as e: print(f"The iPhone app can't connect: port {A.phone_port} is taken ({e.strerror}).", flush=True)
     server.serve_forever()

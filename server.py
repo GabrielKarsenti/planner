@@ -21,7 +21,7 @@ from sections import CONFIG, Sections
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 AREAS = ["Classes", "Internships", "Tutoring", "Projects", "Lifestyle", "Personal"]
-STATUS = {"plan": ["To do", "In progress", "Later", "Done"], "open": ["Needs me", "In progress", "Later", "Done"]}
+STATUS = {"plan": ["To do", "In progress", "Later", "Tentative", "Done"], "open": ["Needs me", "In progress", "Later", "Tentative", "Done"]}
 REPEATS = ["", "Daily", "Every 3 days", "Weekdays", "Weekly", "Monthly"]
 SIZES = {"Small": 30, "Medium": 90, "Big": 180}
 FOLDERS = {"plan": "Open Work/Planner Items", "open": "Open Work/Open Items"}
@@ -253,6 +253,7 @@ class Vault:
     def create(self, op, source=""):
         c = self.clean("plan", op.get("fields", {}))
         if not c.get("title"): raise Bad("Give it a name first.")
+        self.settle("plan", c, {})
         self.check_accepted(c, {})
         path = self.free_name(c["title"])
         lines = [f"type: {TYPES['plan']}\n"]
@@ -271,6 +272,11 @@ class Vault:
         data = ("---\n" + "".join(lines) + "---\n" + (f"\n{notes}\n" if notes else "")).encode()
         write(path, data)
         return None, None, path, data
+
+    def settle(self, kind, c, has):
+        """A tentative task is never on the calendar. Giving a waiting task a day is a decision to do it."""
+        if "status" not in c and c.get("day") and has.get("status") in ("Later", "Tentative") and re.match(r"\d{4}-", c["day"]): c["status"] = STATUS[kind][0]
+        if c.get("status", has.get("status")) == "Tentative": c.update({k: "" for k in ("day", "time", "accepted") if c.get(k) or has.get(k)})
 
     def check_accepted(self, c, has):
         """Only a task with a day and a time can be accepted onto the calendar. Without them it goes back to being a plan."""
@@ -292,8 +298,9 @@ class Vault:
             target = self.free_name(title, path)
             if target.stem != title or "title" in fields(split(text)[0] or ""): c["title"] = "" if target.stem == title else title
         if "project" in c: c["project"] = self.link(c["project"])
-        if kind == "open" and c.get("day") == "": c["day"] = "Not planned"
         has, picked = fields(split(text)[0] or ""), bool(c.get("done"))
+        self.settle(kind, c, has)
+        if kind == "open" and c.get("day") == "": c["day"] = "Not planned"
         if "status" in c: c["done"] = (c.get("done") or date.today().isoformat()) if c["status"] == "Done" else ""
         self.check_accepted(c, has)
         if "took" in c: c.setdefault("took_by", "")  # a time typed into the planner is his own, not an estimate

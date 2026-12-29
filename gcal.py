@@ -51,7 +51,7 @@ class Google:
 
     # ----- plans to events -----
     def want(self, i, old):
-        if not (i.get("accepted") and i["time"] and DAY.fullmatch(i["day"])) or i.get("split"): return None  # nothing goes on the calendar until he accepts it
+        if not (i.get("accepted") and i["time"] and DAY.fullmatch(i["day"])) or i.get("split") or i.get("status") == "Tentative": return None  # nothing goes on the calendar until he accepts it
         minutes = old["minutes"] if i["guessed"] and old else i["minutes"] or 30  # a guess that drifts a little isn't a change
         return {"title": i["next"].rstrip(".") if i["kind"] == "open" and i["next"] else i["title"], "day": i["day"], "time": i["time"], "minutes": minutes, "repeat": i["repeat"]}
 

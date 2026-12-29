@@ -4,10 +4,9 @@ import { ChevronRight } from 'lucide-react'
 import { cardsIn } from '../lib/board'
 import { byDue, byTime } from '../lib/busy'
 import { gap, plus, sundayOf } from '../lib/dates'
-import type { Area, Chat, Item, Tab } from '../lib/types'
+import type { Area, Item, Tab } from '../lib/types'
 import { usePlanner } from '../store'
 import { AddTask } from './Bits'
-import { ChatCard } from './Board'
 import { Row } from './Row'
 
 /** The list beside the calendar. Dropping a task anywhere on it takes the task off the calendar. */
@@ -50,17 +49,10 @@ function Fold({ name, n, shut = false, plain, children }: { name: string; n: num
   return <div className="bunch" data-plain={plain || undefined}><h2><button className="fold" aria-expanded={open} onClick={() => { localStorage[key] = open ? 'shut' : 'open'; setOpen(!open) }}><ChevronRight size={14} />{name}<small>{n}</small></button></h2>{open && children}</div>
 }
 
-/** Chats without a card yet. Drag one onto the calendar to set aside time for it. */
-function ChatGroup({ chats, named }: { chats: Chat[]; named?: boolean }) {
-  const [all, setAll] = useState(false), shown = all ? chats : chats.slice(0, 12)
-  if (!chats.length) return null
-  return <Fold name="Claude chats" n={chats.length} shut><div className="cards-list">{shown.map(c => <ChatCard key={c.id} chat={c} label={named ? c.tab : ''} />)}</div>{chats.length > shown.length && <button className="link" onClick={() => setAll(true)}>Show {chats.length - shown.length} older</button>}</Fold>
-}
-
 const newest = (a: Item, b: Item) => b.done.localeCompare(a.done)
 
 /** Class work, in the order it's due. */
-export function Assignments({ items, chats, project }: { items: Item[]; chats: Chat[]; project: string }) {
+export function Assignments({ items, project }: { items: Item[]; project: string }) {
   const p = usePlanner(), mine = items.filter(i => i.status !== 'Done').sort((a, b) => byDue(a, b) || byTime(a, b)), end = plus(sundayOf(p.today), 7), within = (a: string, b: string) => mine.filter(i => i.due && i.due >= a && i.due < b)
   return (
     <Pane to="">
@@ -72,15 +64,14 @@ export function Assignments({ items, chats, project }: { items: Item[]; chats: C
       <Group name="Due later" items={within(plus(end, 7), '9')} />
       <Group name="No due date" items={mine.filter(i => !i.due)} />
       <Group name="Finished in the last two weeks" items={items.filter(i => i.status === 'Done' && i.done && gap(i.done, p.today) < 14).sort(newest)} />
-      <ChatGroup chats={chats} />
     </Pane>
   )
 }
 
-const PARTS = [['school', 'School assignments'], ['software', 'Software projects'], ['engineering', 'Engineering projects'], ['rest', 'Other']] as const
+const PARTS = [['school', 'School assignments'], ['software', 'Software projects'], ['engineering', 'Engineering projects'], ['professional', 'Professional'], ['tutoring', 'Tutoring'], ['new', 'New projects'], ['lifestyle', 'Lifestyle'], ['rest', 'Other']] as const
 
 /** The main page's list: every open task from every page. What needs a time comes first. */
-export function Everything({ chats }: { chats: Chat[] }) {
+export function Everything() {
   const p = usePlanner(), group = new Map(p.state.tabs.map(t => [t.name, t.group])), place = new Map(p.state.tabs.map((t, n) => [t.name, n]))
   const used = new Set<Item>(), pick = (f: (i: Item) => unknown) => p.live.filter(i => !used.has(i) && f(i) && used.add(i))
   const left = pick(i => p.late.includes(i)).sort((a, b) => a.day.localeCompare(b.day) || byTime(a, b)), week = pick(i => i.day === 'This week'), soon = pick(i => !i.day && i.due && gap(p.today, i.due) <= 10).sort(byDue)
@@ -93,20 +84,18 @@ export function Everything({ chats }: { chats: Chat[] }) {
       <Group name="Due soon" items={soon} show={[]} />
       {PARTS.map(([g, name]) => <Group key={g} name={name} fold items={rest.filter(i => (i.area === 'Classes' ? 'school' : group.get(i.tab) ?? 'rest') === g)} show={[]} />)}
       <Group name="Later" fold shut items={later} show={[]} />
-      <ChatGroup chats={chats} named />
     </Pane>
   )
 }
 
 /** Beside a page's calendar: its cards by status. */
-export function ProjectTasks({ items, chats, tab, area }: { items: Item[]; chats: Chat[]; tab?: Tab; area?: Area }) {
+export function ProjectTasks({ items, tab, area }: { items: Item[]; tab?: Tab; area?: Area }) {
   const p = usePlanner(), live = items.filter(i => i.status !== 'Done')
   return (
     <Pane to="">
       <AddTask area={tab?.area ?? area} project={tab?.project} />
       {!live.length && <p className="empty">Nothing open here.</p>}
       {(['To do', 'In progress', 'Later'] as const).map(c => <Group key={c} name={c} items={cardsIn(live, c, p.state.order)} plain={!!tab} />)}
-      <ChatGroup chats={chats} named={!tab} />
     </Pane>
   )
 }

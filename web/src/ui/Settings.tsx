@@ -32,7 +32,9 @@ export function SettingsMenu() {
                 <td><input type="checkbox" aria-label={`Show ${k.title}`} checked={v.show} onChange={e => set(k.id, { show: e.target.checked, busy: v.busy && e.target.checked })} /></td>
                 <td><input type="checkbox" aria-label={`${k.title} makes a day busy`} checked={v.busy && v.show} disabled={!v.show} onChange={e => set(k.id, { ...v, busy: e.target.checked })} /></td></tr>) })}
           </tbody></table>}
-          {c.copied && <p className="hint">Calendars were read {formatDistanceToNow(new Date(c.copied), { addSuffix: true })}. The planner never changes them.</p>}
+          {state.google && <><label className="to-google">Save my plans to <select value={s.google === 'off' ? 'off' : state.google.calendar} onChange={e => saveSettings({ google: e.target.value })}>{!state.google.calendar && s.google !== 'off' && <option value="">Choose a calendar</option>}{c.calendars.filter(k => k.writable).map(k => <option key={k.id} value={k.id}>{k.title}{k.title.includes('@') ? '' : ` (${k.source})`}</option>)}<option value="off">No calendar</option></select></label>
+            {state.google.problem && <p className="hint" data-late>{state.google.problem}. The planner tries again every minute.</p>}</>}
+          {c.copied && <p className="hint">Calendars were read {formatDistanceToNow(new Date(c.copied), { addSuffix: true })}. Plans with a day are saved to your calendar, and events you move or edit here change there too.</p>}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

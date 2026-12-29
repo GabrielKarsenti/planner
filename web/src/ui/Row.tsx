@@ -3,7 +3,7 @@ import { Check, Flag, MessageCircle, Repeat2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { ago } from '../lib/chats'
 import { clock, dayLabel, dueLabel, isDate, long, short } from '../lib/dates'
-import { shortName, type Item } from '../lib/types'
+import { shortName, under, type Item } from '../lib/types'
 import { usePlanner } from '../store'
 
 export function CheckOff({ item }: { item: Item }) {
@@ -41,7 +41,7 @@ export function Row({ item, show = [], children }: { item: Item; show?: ('day' |
       <CheckOff item={item} />
       <button className="row-main" {...attributes} role="button" aria-roledescription="draggable task" onClick={() => p.edit({ item })}>
         <span className="title">{shortName(item)}</span>
-        {show.includes('next') && item.next && <span className="next">{item.next}</span>}
+        {show.includes('next') && under(item) && <span className="next">{under(item)}</span>}
       </button>
       {item.repeat && <Repeat2 className="rep" size={13} aria-label={`Repeats: ${item.repeat}`} />}
       {show.includes('day') && item.day && <span className="when" data-late={(isDate(item.day) && item.day < p.today) || undefined}>{dayLabel(item.day, p.today)}</span>}

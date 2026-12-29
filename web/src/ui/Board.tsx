@@ -1,10 +1,9 @@
 import { useDraggable, useDroppable } from '@dnd-kit/core'
-import { createContext, Fragment, useContext, useState, type PointerEventHandler } from 'react'
-import { CalendarDays, Plus, Repeat2 } from 'lucide-react'
+import { createContext, Fragment, useContext, useState } from 'react'
+import { CalendarDays, Repeat2 } from 'lucide-react'
 import { cardsIn, COLUMNS, type Column } from '../lib/board'
-import { ago, chatPlace } from '../lib/chats'
 import { clock, dayLabel, isDate, short } from '../lib/dates'
-import { shortName, type Chat, type Item, type Tab } from '../lib/types'
+import { shortName, under, type Item, type Tab } from '../lib/types'
 import { usePlanner } from '../store'
 import { AddTask } from './Bits'
 import { ChatLink, CheckOff, Due, Spent } from './Row'
@@ -14,35 +13,9 @@ export const SlotContext = createContext<{ column: string; index: number; height
 const RECENT = 15
 
 /** Trello-style columns. Drag cards between them, or up and down to put them in order. */
-export function Board({ items, chats, tab, area, label }: { items: Item[]; chats: Chat[]; tab?: Tab; area?: 'Classes'; label: (i: Item) => string }) {
+export function Board({ items, tab, area, label }: { items: Item[]; tab?: Tab; area?: 'Classes'; label: (i: Item) => string }) {
   const { order } = usePlanner().state
-  return <div className="board page">{chats.length > 0 && <Chats chats={chats} named={!tab} />}{COLUMNS.map(c => <Lane key={c} name={c} cards={cardsIn(items, c, order)} tab={tab} area={area} label={label} />)}</div>
-}
-
-/** The section's chats from Claude that have no card yet. Drag one into a column to make it a card that stays linked. */
-function Chats({ chats, named }: { chats: Chat[]; named: boolean }) {
-  const [all, setAll] = useState(false), shown = all ? chats : chats.slice(0, RECENT)
-  return (
-    <section className="lane talks" aria-label="Claude chats"><div className="lane-box">
-      <h2>Claude chats<small>{chats.length}</small></h2>
-      <div className="cards">
-        {shown.map(c => <ChatCard key={c.id} chat={c} label={named ? c.tab : ''} />)}
-        {chats.length > shown.length && <button className="link" onClick={() => setAll(true)}>Show {chats.length - shown.length} older</button>}
-      </div>
-    </div></section>
-  )
-}
-
-export function ChatCard({ chat, label }: { chat: Chat; label: string }) {
-  const p = usePlanner(), { setNodeRef, listeners, isDragging } = useDraggable({ id: `chat-${chat.id}`, data: { chat } })
-  return (
-    <article ref={setNodeRef} className="card talk" data-area={chatPlace(chat, p.state).area} data-held={isDragging || undefined} onPointerDown={listeners?.onPointerDown as PointerEventHandler | undefined}>
-      {label && <span className="tag">{label}</span>}
-      <a className="card-main" href={chat.link} draggable={false} title="Open in Claude"><span className="title">{chat.title}</span>{chat.note && <span className="next">{chat.note}</span>}</a>
-      <footer>{chat.asks && <b>Waiting for you</b>}<span className="when">{ago(chat.last, Date.now())}</span></footer>
-      <button className="sq" aria-label={`Make a card from “${chat.title}”`} title="Make a card" onPointerDown={e => e.stopPropagation()} onClick={() => p.adopt(chat, { status: 'To do' })}><Plus size={14} /></button>
-    </article>
-  )
+  return <div className="board page">{COLUMNS.map(c => <Lane key={c} name={c} cards={cardsIn(items, c, order)} tab={tab} area={area} label={label} />)}</div>
 }
 
 function Lane({ name, cards, tab, area, label }: { name: Column; cards: Item[]; tab?: Tab; area?: 'Classes'; label: (i: Item) => string }) {
@@ -73,7 +46,7 @@ function Card({ item, label }: { item: Item; label: string }) {
       <CheckOff item={item} />
       <button className="card-main" {...attributes} role="button" aria-roledescription="draggable card" onClick={() => p.edit({ item })}>
         <span className="title">{shortName(item)}</span>
-        {item.next && !done && <span className="next">{item.next}</span>}
+        {under(item) && <span className="next">{under(item)}</span>}
       </button>
       {facts && <footer><Due item={item} />{day && <span className="when" data-late={(isDate(item.day) && item.day < p.today) || undefined}><CalendarDays size={11} />{day}{item.time && `, ${clock(item.time)}`}</span>}{done && item.done && <span className="when">{dayLabel(item.done, p.today)}</span>}<Spent item={item} />{item.repeat && <Repeat2 className="rep" size={13} aria-label={`Repeats: ${item.repeat}`} />}<ChatLink item={item} /></footer>}
     </article>

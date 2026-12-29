@@ -15,7 +15,7 @@ if CommandLine.arguments.contains("--model") { await runModel(); exit(0) }
 @Generable struct Plan {
     @Guide(description: "The words from the text that belong to this plan, copied exactly, including any day, time or deadline words")
     var words: String
-    @Guide(description: "The part of life it belongs to", .anyOf(["Classes", "Internships", "Tutoring", "Projects", "Personal"]))
+    @Guide(description: "The part of life it belongs to", .anyOf(["Classes", "Internships", "Tutoring", "Projects", "Lifestyle", "Personal"]))
     var area: String
     @Guide(description: "How many minutes it will probably take", .range(5...480))
     var minutes: Int
@@ -29,7 +29,7 @@ func runModel() async {
         let session = LanguageModelSession(instructions: """
         You turn a college student's quick notes into separate plans for a planner. Make one plan for each separate thing to do. Never invent a plan and never leave one out.
         Classes is for homework, studying, exams and professors. Internships is for applications, resumes, recruiters and interviews. Tutoring is for lessons the student teaches to others. \
-        Projects is for things the student builds. Personal is for everything else, such as health, family, friends, errands, chores, travel, sport and fun.
+        Projects is for things the student builds. Lifestyle is for the gym, workouts, sport, food, sleep and health. Personal is for everything else, such as family, friends, errands, chores, travel and fun.
         \(ask["about"] ?? "")
         """)
         var reply: [String: Any] = ["key": key, "items": []]
@@ -49,6 +49,7 @@ func runModel() async {
 
     func start() async {
         await read()
+        watchEdits()
         NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.soon() } }
     }
     private func read() async {
@@ -66,14 +67,84 @@ func runModel() async {
         let find = store.predicateForEvents(withStart: today.addingTimeInterval(-62 * 86400), end: today.addingTimeInterval(190 * 86400), calendars: cals)
         let events: [[String: Any]] = store.events(matching: find).filter { $0.status != .canceled }.map { e in
             let me = e.attendees?.first { $0.isCurrentUser }
-            return ["id": "\(e.calendarItemIdentifier)/\(Int(e.startDate.timeIntervalSince1970))", "title": e.title ?? "Untitled", "start": iso.string(from: e.startDate), "end": iso.string(from: e.endDate),
+            return ["ext": e.calendarItemExternalIdentifier ?? "", "can": e.calendar.allowsContentModifications && (e.organizer?.isCurrentUser ?? true), "repeats": e.hasRecurrenceRules || e.isDetached, "guests": (e.attendees ?? []).filter { !$0.isCurrentUser }.count, "id": "\(e.calendarItemIdentifier)/\(Int(e.startDate.timeIntervalSince1970))", "title": e.title ?? "Untitled", "start": iso.string(from: e.startDate), "end": iso.string(from: e.endDate),
                     "allDay": e.isAllDay, "calendar": e.calendar.calendarIdentifier, "free": e.availability == .free, "declined": me?.participantStatus == .declined, "place": e.location ?? ""]
         }
         save(["status": "ok", "copied": iso.string(from: .now), "events": events, "calendars": cals.map { c in
             let rgb = c.color.usingColorSpace(.sRGB) ?? .gray
-            return ["id": c.calendarIdentifier, "title": c.title, "source": c.source.title, "extra": c.type == .birthday || c.type == .subscription,
+            return ["id": c.calendarIdentifier, "title": c.title, "source": c.source.title, "writable": c.allowsContentModifications, "extra": c.type == .birthday || c.type == .subscription,
                     "color": String(format: "#%02x%02x%02x", Int(rgb.redComponent * 255), Int(rgb.greenComponent * 255), Int(rgb.blueComponent * 255))] as [String: Any]
         }])
+    }
+
+    // The planner leaves changes in edits/in. Each file is taken once, made here, and answered in edits/out.
+    private var watcher: DispatchSourceFileSystemObject?
+    private func watchEdits() {
+        let box = file.deletingLastPathComponent().appendingPathComponent("edits/in")
+        for d in ["in", "out"] { try? FileManager.default.createDirectory(at: file.deletingLastPathComponent().appendingPathComponent("edits/\(d)"), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
+        let handle = Darwin.open(box.path, O_EVTONLY)
+        guard handle >= 0 else { return }
+        let w = DispatchSource.makeFileSystemObjectSource(fileDescriptor: handle, eventMask: .write, queue: .main)
+        w.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.takeEdits() } }
+        w.setCancelHandler { close(handle) }
+        w.resume(); watcher = w; takeEdits()
+    }
+    private func takeEdits() {
+        let folder = file.deletingLastPathComponent(), box = folder.appendingPathComponent("edits/in")
+        for name in ((try? FileManager.default.contentsOfDirectory(atPath: box.path)) ?? []).sorted() where name.hasSuffix(".json") && !name.hasPrefix(".") {
+            let at = box.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: at), (try? FileManager.default.removeItem(at: at)) != nil else { continue } // the other copy of this app took it
+            guard let ops = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { continue }
+            let answers = ops.map { op -> [String: Any] in
+                do { return try make(op) } catch { store.reset(); return ["error": "Google Calendar didn’t take that change. \(error.localizedDescription)"] }
+            }
+            copy()
+            if let out = try? JSONSerialization.data(withJSONObject: answers) { try? out.write(to: folder.appendingPathComponent("edits/out/\(name)"), options: .atomic) }
+        }
+    }
+    private struct Gone: LocalizedError { var errorDescription: String? { "It was moved or deleted there." } }
+    private func time(_ op: [String: Any], _ key: String) -> Date? {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        return (op[key] as? String).flatMap { f.date(from: $0.contains("T") ? $0 : $0 + "T00:00") }
+    }
+    /// The event itself: one time of a repeating event when `at` or `from` says which.
+    private func find(_ op: [String: Any]) -> EKEvent? {
+        let id = op["id"] as? String ?? "", ext = op["ext"] as? String ?? ""
+        let mine = { (e: EKEvent) in e.calendarItemIdentifier == id || (!ext.isEmpty && e.calendarItemExternalIdentifier == ext) }
+        let near = { (a: Date, days: Double) in self.store.events(matching: self.store.predicateForEvents(withStart: a, end: a.addingTimeInterval(days * 86400), calendars: nil)).filter(mine).sorted { $0.startDate < $1.startDate } }
+        if let at = op["at"] as? Int { let d = Date(timeIntervalSince1970: Double(at)); return near(d.addingTimeInterval(-86400), 3).first { Int($0.startDate.timeIntervalSince1970) == at } }
+        if let from = time(op, "from") { return near(from, 62).first { $0.startDate >= from } }
+        return store.calendarItem(withIdentifier: id) as? EKEvent ?? time(op, "day").flatMap { near($0.addingTimeInterval(-86400), 3).first }
+    }
+    private func make(_ op: [String: Any]) throws -> [String: Any] {
+        let what = op["do"] as? String ?? ""
+        var found = what == "create" ? nil : find(op)
+        if what == "delete" {
+            if let e = found { try store.remove(e, span: op["from"] == nil ? .thisEvent : .futureEvents, commit: true) } else if op["at"] != nil { throw Gone() }
+            return ["ok": true]
+        }
+        if found == nil {
+            if what == "update" && op["make"] == nil { throw Gone() }
+            guard let cal = (op["calendar"] as? String).flatMap({ store.calendar(withIdentifier: $0) }), cal.allowsContentModifications else { throw Gone() }
+            found = EKEvent(eventStore: store); found!.calendar = cal
+            if let notes = op["notes"] as? String { found!.notes = notes }
+            let rule: EKRecurrenceRule? = switch op["repeat"] as? String ?? "" {
+                case "Daily": EKRecurrenceRule(recurrenceWith: .daily, interval: 1, end: nil)
+                case "Every 3 days": EKRecurrenceRule(recurrenceWith: .daily, interval: 3, end: nil)
+                case "Weekdays": EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, daysOfTheWeek: [.init(.monday), .init(.tuesday), .init(.wednesday), .init(.thursday), .init(.friday)], daysOfTheMonth: nil, monthsOfTheYear: nil, weeksOfTheYear: nil, daysOfTheYear: nil, setPositions: nil, end: nil)
+                case "Weekly": EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: nil)
+                case "Monthly": EKRecurrenceRule(recurrenceWith: .monthly, interval: 1, end: nil)
+                default: nil
+            }
+            if let rule { found!.recurrenceRules = [rule] }
+        }
+        let e = found!
+        if let t = op["title"] as? String { e.title = t }
+        if let p = op["place"] as? String { e.location = p }
+        if let a = time(op, "start"), let z = time(op, "end") { e.isAllDay = op["allDay"] as? Bool ?? false; e.startDate = a; e.endDate = z }
+        if let free = op["free"] as? Bool, e.calendar.supportedEventAvailabilities.contains(.free) { e.availability = free ? .free : .busy }
+        try store.save(e, span: e.hasRecurrenceRules && what == "create" ? .futureEvents : .thisEvent, commit: true)
+        return ["id": e.calendarItemIdentifier, "ext": e.calendarItemExternalIdentifier ?? "", "event": "\(e.calendarItemIdentifier)/\(Int(e.startDate.timeIntervalSince1970))"]
     }
     private func save(_ d: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: d) else { return }
@@ -85,7 +156,8 @@ func runModel() async {
 
 @MainActor final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     let page = URL(string: ProcessInfo.processInfo.environment["PLANNER_URL"] ?? "http://127.0.0.1:8015")!
-    let data = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Planner")
+    let data = CommandLine.arguments.firstIndex(of: "--data").flatMap { CommandLine.arguments.indices.contains($0 + 1) ? URL(fileURLWithPath: CommandLine.arguments[$0 + 1]) : nil }
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Planner")
     var window: NSWindow!, web: WKWebView!, server: Process?, events: CalendarCopy!
 
     let serving: pid_t? = CommandLine.arguments.firstIndex(of: "--calendar").flatMap { CommandLine.arguments.indices.contains($0 + 1) ? pid_t(CommandLine.arguments[$0 + 1]) : nil }
@@ -152,7 +224,7 @@ func runModel() async {
     func webViewWebContentProcessDidTerminate(_ w: WKWebView) { w.reload() }
 
     @objc func reload() { events.refresh(); web.reload() }
-    @objc func write() { web.evaluateJavaScript("location.hash = 'plan'") }
+    @objc func write() { web.evaluateJavaScript("location.hash = 'write'") }
     func menu() -> NSMenu {
         let bar = NSMenu()
         func add(_ title: String, _ items: [(String, Selector?, String)]) {

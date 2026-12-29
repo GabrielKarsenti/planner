@@ -11,6 +11,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from chats import ChatTodos
 from gcal import Google
+from handoff import Handoff
 from school import School
 from sections import CONFIG, Sections
 
@@ -415,11 +416,12 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/settings": r = save_settings(b); G.wake.set()
             elif self.path == "/api/event": r = G.edit(b)
             elif self.path == "/api/order": r = save_order(b)
+            elif self.path == "/api/send": r = {"send": H.send, "open": H.open, "stop": H.stop}[b.get("do")](b); G.wake.set()
             elif self.path == "/api/school": X.do(b); r = X.state()
             else: return self.out(404, {})
             self.out(200, r)
         except Bad as e: self.out(400, {"error": str(e)})
-        except (ValueError, TypeError, AttributeError) as e: self.out(400, {"error": str(e) if self.path == "/api/school" and type(e) is ValueError else "The planner couldn't read that change."})
+        except (ValueError, TypeError, AttributeError, KeyError) as e: self.out(400, {"error": str(e) if self.path == "/api/school" and type(e) is ValueError else "The planner couldn't read that change."})
         except OSError as e: self.out(500, {"error": f"The note couldn't be saved: {e.strerror}."})
 
 
@@ -451,7 +453,7 @@ def keep_order(moved):
     old = load("order.json", {})
     new = {k: [moved.get(i, i) for i in ids] for k, ids in old.items()}
     if new != old: write(A.data / "order.json", json.dumps(new, indent=1).encode())
-    G.renamed(moved)
+    G.renamed(moved); H.renamed(moved)
 
 def students(cal):
     return sorted({m[1] for e in cal.get("events", []) for m in [re.fullmatch(r"([A-Z][a-z]+) [Tt]utoring", e.get("title", ""))] if m})
@@ -464,7 +466,7 @@ def state():
     items = V.items()
     cal = {**cal, "events": G.others(cal.get("events", []), items)}
     tabs = T.tabs({i["project"] for i in items if i["area"] != "Classes"}); own = {t["name"] for t in tabs}
-    return {"items": [{**i, "tab": T.of(i, own)} for i in items], "tabs": tabs, "chats": T.talks(), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
+    return {"items": [{**i, "tab": T.of(i, own)} for i in items], "tabs": tabs, "chats": T.talks(), "sent": H.state(items), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
 
 def sort_text(text):
     text = text.strip()
@@ -497,6 +499,9 @@ if __name__ == "__main__":
     p.add_argument("--watch-calendar", action="store_true", help="keep the calendar copy fresh without the Planner window")
     p.add_argument("--no-google", action="store_true", help="read the calendar but never change it")
     p.add_argument("--claude", type=Path, default=CONFIG, help="the Claude app's settings file, for the project tabs")
+    p.add_argument("--cli", type=Path, default=HOME / ".local/bin/claude", help="the claude command, for tasks sent to Claude")
+    p.add_argument("--jobs", type=Path, default=HOME / ".claude/jobs", help="where Claude keeps the state of its background chats")
+    p.add_argument("--door", type=Path, default=HOME / "Library/Application Support/Swoop/ask.sock", help="where Swoop takes requests")
     p.add_argument("--canvas", default="https://canvas.instructure.com")
     p.add_argument("--gradescope", default="https://www.gradescope.com")
     A = p.parse_args()
@@ -505,6 +510,7 @@ if __name__ == "__main__":
     X = School(V, A.helper, A.data, LOCK, {"canvas": A.canvas.rstrip("/"), "gradescope": A.gradescope.rstrip("/")})
     G = Google(V, A.data, A.helper, LOCK, lambda: load("settings.json", {}), step, Bad, write)
     C = ChatTodos(V, T, A.data, LOCK, load, write)
+    H = Handoff(V, lambda i: T.of(i, {t["name"] for t in T.tabs({i["project"]})}), A.data, LOCK, load, write, Bad, claude=A.cli, jobs=A.jobs, door=A.door)
     V.renamed = keep_order
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(("127.0.0.1", A.port), Handler)

@@ -70,6 +70,18 @@ function usePlannerState() {
   // While Canvas or Gradescope is being read, look often enough that new work shows up right away.
   const reading = !!state && Object.values(state.school).some(s => s.doing)
   useEffect(() => { if (!reading) return; const t = setInterval(load, 1500); return () => clearInterval(t) }, [reading, load])
+  // The same while Claude or Swoop is busy with a task.
+  const away = !!state && Object.values(state.sent).some(s => s.state === 'working' || s.state === 'asks')
+  useEffect(() => { if (!away) return; const t = setInterval(() => { if (!document.hidden) load() }, 4000); return () => clearInterval(t) }, [away, load])
+  /** Hands a task to Claude or Swoop, stops it, or opens Claude's chat about it. */
+  const send = useCallback(async (id: string, what: 'claude' | 'swoop' | 'open' | 'stop'): Promise<boolean> => {
+    try {
+      const r = await api<{ place?: string }>('/api/send', what === 'open' || what === 'stop' ? { do: what, id } : { do: 'send', id, to: what })
+      if (what === 'claude') toast(`Claude started on it in ${r.place}`, { id: 'said', action: undefined, description: undefined })
+      if (what === 'swoop') toast('Swoop started on it', { id: 'said', action: undefined, description: undefined })
+      return true
+    } catch (e) { toast.error((e as Error).message); return false } finally { load() }
+  }, [load])
   const school = useCallback(async (site: 'canvas' | 'gradescope', what: 'sign in' | 'check' | 'stop') => { try { await api('/api/school', { site, do: what }); await load() } catch (e) { toast.error((e as Error).message) } }, [load])
 
   /** Shows the change at once, saves it to the notes, then reads the notes back. */
@@ -150,7 +162,7 @@ function usePlannerState() {
   const sort = useCallback((text: string) => api<{ by: 'model' | 'rules'; items: { words: string; area: string; minutes: number }[] }>('/api/sort', { text }), [])
 
   if (!state || !derived) return { ready: false as const, lost, load }
-  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, today, now, editing, edit: setEditing, writing, setWriting, here: openTab(view, tabs[view], state), changeEvent, moveEvent, change, finish, move, keep, hints: derived.hints, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
+  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, today, now, editing, edit: setEditing, writing, setWriting, here: openTab(view, tabs[view], state), changeEvent, moveEvent, change, finish, move, keep, hints: derived.hints, send, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
 }
 export type Planner = Extract<ReturnType<typeof usePlannerState>, { ready: true }>
 const Ctx = createContext<Planner | null>(null)

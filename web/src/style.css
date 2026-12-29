@@ -472,3 +472,14 @@ button.all:hover { background: var(--hover) }
 .writing .day-head > h2 { flex: 1 }
 .writing .area-pick select { width: 118px; text-overflow: ellipsis }
 .sorted li p[data-late] { color: var(--late) }
+
+/* handing a task to Claude or Swoop */
+.send { display: grid; gap: 10px }
+.send > div:last-child { display: flex; flex-wrap: wrap; gap: 8px }
+.send-now { padding: 9px 11px; border-radius: 6px; background: var(--card); border: 1px solid var(--line); font-size: .8125rem; line-height: 1.45 }
+.send-now p { margin: 0; overflow-wrap: anywhere }
+.send-now p + p { margin-top: 3px }
+.send-now span, .send-now p + p { color: var(--soft) }
+.send-now[data-state=asks] b, .send-now[data-state=failed] b, .chat-link.sent[data-state=asks], .chat-link.sent[data-state=failed] { color: var(--late); font-weight: 600 }
+.send-now[data-state=done] b, .chat-link.sent[data-state=done] { color: var(--go) }
+.chat-link.sent:hover { text-decoration: none }

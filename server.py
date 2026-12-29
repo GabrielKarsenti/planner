@@ -3,7 +3,7 @@
 Plans are saved as notes in "Open Work/Planner Items". Open Work items stay in "Open Work/Open Items".
 Usage: python3 server.py [--vault FOLDER] [--port 8015] [--data FOLDER] [--helper PATH]
 """
-import argparse, calendar, json, mimetypes, os, re, secrets, subprocess, threading, time, urllib.parse
+import argparse, calendar, gzip, hashlib, json, mimetypes, os, re, secrets, subprocess, threading, time, urllib.parse
 from collections import OrderedDict
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +12,7 @@ from queue import Empty, Queue
 from chats import ChatTodos
 from gcal import Google
 from handoff import Handoff
+from organize import Organizer
 from school import School
 from sections import CONFIG, Sections
 
@@ -23,7 +24,7 @@ REPEATS = ["", "Daily", "Every 3 days", "Weekdays", "Weekly", "Monthly"]
 SIZES = {"Small": 30, "Medium": 90, "Big": 180}
 FOLDERS = {"plan": "Open Work/Planner Items", "open": "Open Work/Open Items"}
 TYPES = {"plan": "plan-item", "open": "open-item"}
-PLAN_KEYS = ["title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "done", "took", "took_by", "source", "chat", "next", "part_of"]
+PLAN_KEYS = ["title", "status", "area", "project", "day", "time", "accepted", "minutes", "due", "repeat", "done", "took", "took_by", "source", "chat", "next", "part_of"]
 LOCK = threading.RLock()
 
 
@@ -100,6 +101,7 @@ def estimate(item, done):
 class Vault:
     def __init__(self, root):
         self.root, self.undo, self.trashed = Path(root), OrderedDict(), {}
+        self.notes, self.noting = {}, threading.Lock()  # path: (what the file looked like, what was read from it)
 
     def folder(self, kind): return self.root / FOLDERS[kind]
 
@@ -134,8 +136,24 @@ class Vault:
         if name in self.lifestyle(): return "Lifestyle"
         return {"Internships": "Internships", "Tutoring": "Tutoring", "Lifestyle": "Lifestyle"}.get(name, "Projects")
 
-    def read(self, kind, path):
-        text, st = path.read_bytes().decode("utf-8", "replace"), path.stat()
+    def read(self, kind, path, areas=None):
+        """One note as the planner sees it, or None. An unchanged file isn't read again, and every caller gets its own copy."""
+        name, st = str(path), os.stat(path)  # looked at before reading, so a change in between is noticed next time
+        seen = (st.st_mtime_ns, st.st_size, st.st_ino, kind, date.today())  # the day too, for notes that say "Today"
+        with self.noting: hit = self.notes.get(name)
+        if not hit or hit[0] != seen:
+            hit = (seen, self.parse(kind, Path(path), st))
+            with self.noting: self.notes[name] = hit
+        if hit[1] is None: return None
+        item = dict(hit[1])  # every value is plain text or a number, so this is a full copy
+        if kind == "open":  # an Open Work note's area comes from which folders exist, so it's never remembered
+            areas, project = {} if areas is None else areas, item["project"]
+            if project not in areas: areas[project] = self.area(project)
+            item["area"] = areas[project]
+        return item
+
+    def parse(self, kind, path, st):
+        text = path.read_bytes().decode("utf-8", "replace")
         head, body = split(text)
         f = fields(head or "")
         if f.get("type") != TYPES[kind]: return None
@@ -148,24 +166,29 @@ class Vault:
         status = f.get("status", "")
         return {
             "id": f"{kind}/{path.name}", "kind": kind, "title": f.get("title") or path.stem, "status": status if status in STATUS[kind] else STATUS[kind][0],
-            "area": (f.get("area") if f.get("area") in AREAS else "Personal") if kind == "plan" else self.area(project),
+            "area": (f.get("area") if f.get("area") in AREAS else "Personal") if kind == "plan" else "",
             "project": project, "day": day, "time": time_ if re.fullmatch(r"\d\d:\d\d", time_) else "", "minutes": minutes, "size": size,
             "due": f.get("due", "") if re.fullmatch(r"\d{4}-\d\d-\d\d", f.get("due", "")) else "", "repeat": f.get("repeat", "") if f.get("repeat", "") in REPEATS else "",
-            "next": f.get("next", ""), "chat": f.get("chat", "") if re.match(r"(claude|codex|https):", f.get("chat", "")) else "",
+            "accepted": "yes" if f.get("accepted") == "yes" else "", "next": f.get("next", ""), "chat": f.get("chat", "") if re.match(r"(claude|codex|https):", f.get("chat", "")) else "",
             "notes": body.strip(), "path": str(path), "source": f.get("source", "") if kind == "plan" else "", "partOf": label(f.get("part_of")) if kind == "plan" else "",
             "done": (f.get("done", "") if kind == "plan" or re.fullmatch(r"\d{4}-\d\d-\d\d", f.get("done", "")) else date.fromtimestamp(st.st_mtime).isoformat()) if kind == "plan" or status == "Done" else "",
             "took": int(f["took"]) if re.fullmatch(r"[1-9]\d{0,3}", f.get("took", "")) else None, "tookGuess": f.get("took_by") == "estimate", "guessed": False, "saved": int(st.st_mtime * 1000),
         }
 
     def items(self):
-        out = []
+        out, here, areas = [], set(), {}
         for kind in FOLDERS:
-            d = self.folder(kind)
-            for path in sorted(d.glob("*.md")) if d.is_dir() else []:
-                if path.name.startswith("."): continue
-                try: item = self.read(kind, path)
+            d = str(self.folder(kind))
+            try: found = sorted(n for n in os.listdir(d) if n.endswith(".md") and not n.startswith("."))
+            except OSError: found = []
+            for n in found:
+                path = os.path.join(d, n)
+                try: item = self.read(kind, path, areas)
                 except OSError: continue
+                here.add(path)
                 if item: out.append(item)
+        with self.noting:
+            for gone in [p for p in self.notes if p not in here]: del self.notes[gone]
         left = {i["partOf"] for i in out if i["partOf"] and i["status"] != "Done"}
         for i in out: i["split"] = i["kind"] == "open" and i["status"] != "Done" and Path(i["path"]).stem in left  # its open steps stand in for it, and it comes back once they're all done
         done = [i for i in out if i["status"] == "Done" and i["took"]]
@@ -175,8 +198,8 @@ class Vault:
 
     # ----- checks -----
     def clean(self, kind, c):
-        allowed = {"plan": {"title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "notes", "next", "chat", "done", "took", "took_by", "part_of"},
-                   "open": {"status", "next", "day", "time", "size", "minutes", "due", "chat", "done", "took", "took_by"}}[kind]
+        allowed = {"plan": {"title", "status", "area", "project", "day", "time", "minutes", "due", "repeat", "notes", "next", "chat", "done", "took", "took_by", "part_of", "accepted"},
+                   "open": {"status", "next", "day", "time", "size", "minutes", "due", "chat", "done", "took", "took_by", "accepted"}}[kind]
         out = {}
         for k, v in c.items():
             if k not in allowed: raise Bad(f"“{k}” can't be changed here.")
@@ -186,6 +209,7 @@ class Vault:
             elif k == "took":
                 if v != "" and not (type(v) is int and 1 <= v <= 6000): raise Bad("Time taken has to be between 1 minute and 100 hours.")
             elif not isinstance(v, str): raise Bad(f"“{k}” has the wrong kind of value.")
+            elif k == "accepted" and v not in ("", "yes"): raise Bad("A task is either accepted or it isn't.")
             elif k == "took_by" and v not in ("", "estimate"): raise Bad("Time taken is either yours or an estimate.")
             elif k in ("day", "due", "done") and v and not (k == "day" and v == "This week"):
                 try: ok = date.fromisoformat(v).isoformat() == v
@@ -227,6 +251,7 @@ class Vault:
     def create(self, op, source=""):
         c = self.clean("plan", op.get("fields", {}))
         if not c.get("title"): raise Bad("Give it a name first.")
+        self.check_accepted(c, {})
         path = self.free_name(c["title"])
         lines = [f"type: {TYPES['plan']}\n"]
         for k in PLAN_KEYS:
@@ -235,7 +260,7 @@ class Vault:
             if k == "done":
                 if c.get("status") == "Done": lines.append(f"done: {c.get('done') or date.today().isoformat()}\n")
                 continue
-            if k in ("chat", "took", "took_by", "next", "part_of") and not v: continue
+            if k in ("chat", "took", "took_by", "next", "part_of", "accepted") and not v: continue
             if k == "source":
                 if source: lines.append(f"source: {source}\n")
                 continue
@@ -244,6 +269,12 @@ class Vault:
         data = ("---\n" + "".join(lines) + "---\n" + (f"\n{notes}\n" if notes else "")).encode()
         write(path, data)
         return None, None, path, data
+
+    def check_accepted(self, c, has):
+        """Only a task with a day and a time can be accepted onto the calendar. Without them it goes back to being a plan."""
+        ready = re.match(r"\d{4}-", c.get("day", has.get("day", ""))) and c.get("time", has.get("time", ""))
+        if c.get("accepted") and not ready: raise Bad("Pick a day and a time first, then accept it.")
+        if has.get("accepted") and not ready: c["accepted"] = ""
 
     def update(self, op, source=None):
         kind, path = self.find(op.get("id"))
@@ -262,17 +293,18 @@ class Vault:
         if kind == "open" and c.get("day") == "": c["day"] = "Not planned"
         has, picked = fields(split(text)[0] or ""), bool(c.get("done"))
         if "status" in c: c["done"] = (c.get("done") or date.today().isoformat()) if c["status"] == "Done" else ""
+        self.check_accepted(c, has)
         if "took" in c: c.setdefault("took_by", "")  # a time typed into the planner is his own, not an estimate
         if kind == "open" and "minutes" in c and "size" not in c and c["minutes"]: c["size"] = "Small" if c["minutes"] <= 45 else "Medium" if c["minutes"] <= 150 else "Big"  # Obsidian's Open Work page shows the size
         elif kind == "open" and "size" in c and "minutes" not in c: c["minutes"] = ""
-        for k in ("took", "took_by", "minutes") + (("done",) if kind == "open" and "status" in c and not picked else ()):
+        for k in ("took", "took_by", "minutes", "accepted") + (("done",) if kind == "open" and "status" in c and not picked else ()):
             if k in c and k not in has and (not c[k] or k == "done"): del c[k]  # no empty lines. An Open Work note's own file date is its finish date unless he picks another
         if source is not None: c["source"] = source
         data = with_fields(text, c).encode()
         if data != before or target != path:
             if target != path and target.exists(): os.rename(path, target)  # only the capitals changed, which is one file on a Mac
             write(target, data, st)
-            if kind == "open" and not set(c) - {"day", "time", "size", "minutes", "took", "took_by", "done"}: os.utime(target, (st.st_atime, st.st_mtime + 1))  # planning a day isn't progress, so "Going stale" stays honest
+            if kind == "open" and not set(c) - {"day", "time", "accepted", "size", "minutes", "took", "took_by", "done"}: os.utime(target, (st.st_atime, st.st_mtime + 1))  # planning a day isn't progress, so "Going stale" stays honest
             if target != path and path.exists() and not os.path.samefile(target, path): path.unlink()
         return path, before, target, data
 
@@ -367,12 +399,18 @@ class Model:
         self.answers = Queue()
         threading.Thread(target=lambda out, q: [q.put(l) for l in out], args=(self.child.stdout, self.answers), daemon=True).start()
 
-    def ask(self, text, about, wait=75):
+    def rank(self, task):
+        """How much a task matters, from 1 to 5. None when the model isn't there."""
+        if not self.helper.exists(): return None
+        found = self.ask(task[:300], "", 20, "rank")
+        return found[0]["importance"] if found and found[0].get("importance") in range(1, 6) else 3 if self.child else None
+
+    def ask(self, text, about, wait=75, do="sort"):
         with self.lock:
             try:
                 self.start()
                 key = secrets.token_hex(4)
-                self.child.stdin.write(json.dumps({"key": key, "text": text, "about": about}) + "\n"); self.child.stdin.flush()
+                self.child.stdin.write(json.dumps({"key": key, "text": text, "about": about, "do": do}) + "\n"); self.child.stdin.flush()
                 end = time.time() + wait
                 while True:
                     reply = json.loads(self.answers.get(timeout=max(0.1, end - time.time())))
@@ -384,16 +422,41 @@ class Model:
 
 
 # ---------- web ----------
+SMALLEST, ZIPPED = 4096, {}  # shorter answers aren't worth squeezing. name: (version, squeezed bytes), so each version is squeezed once
+
+def takes_gzip(header):
+    for part in (header or "").lower().split(","):
+        name, _, q = part.partition(";")
+        if name.strip() == "gzip": return not re.fullmatch(r"\s*q=0(\.0*)?\s*", q)
+    return False
+
+def squeezed(name, version, body):
+    hit = ZIPPED.get(name)
+    if not hit or hit[0] != version: hit = ZIPPED[name] = (version, gzip.compress(body(), 5))
+    return hit[1]
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
 
-    def out(self, code, body, kind="application/json; charset=utf-8", cache="no-store"):
+    def out(self, code, body, kind="application/json; charset=utf-8", cache="no-store", more={}):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
-        for k, v in {"Content-Type": kind, "Content-Length": len(body), "Cache-Control": cache, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+        about = {} if code == 304 else {"Content-Type": kind, "Content-Length": len(body)}  # "you already have it" comes with no body
+        for k, v in {**about, **more, "Cache-Control": cache, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
                      "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'"}.items(): self.send_header(k, str(v))
-        self.end_headers(); self.wfile.write(body)
+        self.end_headers(); self.wfile.write(b"" if code == 304 else body)
+
+    def send_state(self):
+        """The whole page's data. The browser asks each time whether its copy is still right, and fetch() gets a normal 200 either way."""
+        body = json.dumps(state()).encode()
+        tag, small = hashlib.blake2b(body, digest_size=12).hexdigest(), len(body) <= SMALLEST
+        zipped = not small and takes_gzip(self.headers.get("Accept-Encoding"))
+        etag = f'"{tag}-gz"' if zipped else f'"{tag}"'
+        more = {"ETag": etag, "Vary": "Accept-Encoding"}
+        if etag in [t.strip().replace("W/", "", 1) for t in self.headers.get("If-None-Match", "").split(",")]: return self.out(304, b"", cache="no-cache", more=more)
+        if zipped: body, more["Content-Encoding"] = squeezed("/api/state", tag, lambda: body), "gzip"
+        self.out(200, body, cache="no-cache", more=more)
 
     def local(self):  # stops other websites from reading or changing notes
         hosts, origin = {f"127.0.0.1:{A.port}", f"localhost:{A.port}"}, self.headers.get("Origin")
@@ -403,12 +466,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local(): return self.out(403, {})
         path = urllib.parse.unquote(self.path.split("?")[0])
         if path == "/api/ping": return self.out(200, {"planner": 2})
-        if path == "/api/state": return self.out(200, state())
+        if path == "/api/state": return self.send_state()
         root = HERE / "dist"
         f = (root / path.lstrip("/")).resolve() if path != "/" else root / "index.html"
         if root.resolve() not in f.resolve().parents or not f.is_file(): return self.out(404, {})
         kind = {".js": "text/javascript", ".woff2": "font/woff2", ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8"}.get(f.suffix) or mimetypes.guess_type(f.name)[0] or "application/octet-stream"
-        self.out(200, f.read_bytes(), kind, "max-age=31536000, immutable" if "/assets/" in path else "no-store")
+        body, more, st = None, {}, f.stat()
+        if f.suffix in (".js", ".css", ".html") and st.st_size > SMALLEST:
+            more["Vary"] = "Accept-Encoding"
+            if takes_gzip(self.headers.get("Accept-Encoding")): body, more["Content-Encoding"] = squeezed(str(f), (st.st_mtime_ns, st.st_size), f.read_bytes), "gzip"
+        self.out(200, f.read_bytes() if body is None else body, kind, "max-age=31536000, immutable" if "/assets/" in path else "no-store", more)
 
     def do_POST(self):
         size = int(self.headers.get("Content-Length") or 0)
@@ -489,7 +556,7 @@ def state():
     items = V.items()
     cal = {**cal, "events": G.others(cal.get("events", []), items)}
     tabs = T.tabs({i["project"] for i in items if i["area"] != "Classes"}); own = {t["name"] for t in tabs}
-    return {"items": [{**i, "tab": T.of(i, own)} for i in items if not i["split"]], "tabs": tabs, "chats": T.talks(), "sent": H.state(items), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
+    return {"items": [{**i, "tab": T.of(i, own), "matters": O.weight(i)} for i in items if not i["split"]], "tabs": tabs, "chats": T.talks(), "sent": H.state(items), "order": load("order.json", {}), "school": X.state(), "google": G.state(), "organized": O.state(), "calendar": cal, "settings": {"dayStart": 8, "dayEnd": 23, "calendars": {}, "google": "", **load("settings.json", {})}, "names": names(cal), "vault": V.root.name}
 
 def sort_text(text):
     text = text.strip()
@@ -533,6 +600,9 @@ if __name__ == "__main__":
     G = Google(V, A.data, A.helper, LOCK, lambda: load("settings.json", {}), step, Bad, write)
     C = ChatTodos(V, T, A.data, LOCK, load, write)
     H = Handoff(V, lambda i: T.of(i, {t["name"] for t in T.tabs({i["project"]})}), lambda: T.tabs() and T.names, A.data, LOCK, load, write, Bad, chats=T.folder, talks=A.talks, door=A.door)
+    O = Organizer(V, M, step, A.data, LOCK, load, write, G.others, lambda: load("settings.json", {}))
+    O.wake = G.wake.set
+    if not A.no_google: O.ready = G.caught_up
     V.renamed = keep_order
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(("127.0.0.1", A.port), Handler)
@@ -540,5 +610,6 @@ if __name__ == "__main__":
     threading.Thread(target=X.keep_fresh, daemon=True).start()
     threading.Thread(target=C.keep_matched, daemon=True).start()
     threading.Thread(target=H.keep_matched, daemon=True).start()
+    threading.Thread(target=O.keep_tidy, daemon=True).start()
     if not A.no_google: threading.Thread(target=G.keep_synced, daemon=True).start()
     server.serve_forever()

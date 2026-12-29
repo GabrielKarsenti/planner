@@ -52,6 +52,13 @@ export function readTime(s: string): string | null {
 /** Lengths the way a planner shows them: 0:30, 1:15. */
 export const hm = (min: number) => `${Math.floor(min / 60)}:${String(Math.round(min % 60)).padStart(2, '0')}`
 export const sundayOf = (d: string) => plus(d, -at(d).getDay())
+/** The first day of the month `n` months after this one. */
+export const monthAfter = (day: string, n: number) => { const d = at(day); return iso(new Date(d.getFullYear(), d.getMonth() + n, 1)) }
+/** Whole weeks, Sunday to Saturday, that cover a month. */
+export function monthDays(day: string) {
+  const first = monthAfter(day, 0), start = sundayOf(first), weeks = Math.ceil(gap(start, monthAfter(day, 1)) / 7)
+  return Array.from({ length: weeks * 7 }, (_, n) => plus(start, n))
+}
 
 /** 45m, 2h, 1h 20m. */
 export const short = (m: number) => [m >= 60 && `${Math.floor(m / 60)}h`, (m % 60 || m < 1) && `${Math.round(m % 60)}m`].filter(Boolean).join(' ')

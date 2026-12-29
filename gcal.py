@@ -172,7 +172,7 @@ class Google:
     def edit(self, b):
         """Changes one event he sees on the calendar. Only that day of a repeating event changes."""
         do = b.get("do")
-        if do not in ("update", "delete", "create"): raise self.bad("The planner doesn't know that change.")
+        if do not in ("update", "delete", "create", "reply"): raise self.bad("The planner doesn't know that change.")
         c, cal = {}, self.load("calendar.json", {"calendars": [], "events": []})
         for k in ("title", "place"):
             if k in b:
@@ -190,9 +190,12 @@ class Google:
         else:
             e = next((e for e in cal["events"] if e["id"] == b.get("id")), None)
             if not e: raise self.bad("That event was moved or deleted in Google Calendar.")
-            if not e.get("can"): raise self.bad("Only the person who made this event can change it.")
+            if do == "reply":
+                if b.get("reply") not in ("yes", "no", "maybe") or not e.get("canReply"): raise self.bad("Answer this invitation in Google Calendar.")
+                c = {"reply": b["reply"]}
+            elif not e.get("can"): raise self.bad("Only the person who made this event can change it.")
             item, start = e["id"].rsplit("/", 1)
-            op = {"do": do, "id": item, "at": int(start), **(c if do == "update" else {})}
+            op = {"do": do, "id": item, "at": int(start), **(c if do != "delete" else {})}
         with self.one: r = self.ask([op])[0]
         if r.get("error"): raise self.bad(r["error"])
         return r

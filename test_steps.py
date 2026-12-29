@@ -1,5 +1,5 @@
 """Run with: python3 test_steps.py. Steps of an Open Work note show up as their own to-dos, in a pretend vault."""
-import sys, tempfile, unittest
+import sys, tempfile, threading, unittest
 from pathlib import Path
 from types import SimpleNamespace
 sys.argv = ["server.py"]
@@ -36,6 +36,28 @@ class Steps(unittest.TestCase):
 
     def test_plain_plans_have_no_extra_line(self):
         self.assertNotIn("part_of", self.v.create({"fields": {"title": "Milk"}})[2].read_text())
+
+
+class Answer(unittest.TestCase):
+    """Answering an invitation, with the Planner app's part pretended, so no real event is touched."""
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(dir="/tmp"); self.asked = []
+        events = [{"id": "A/1", "can": False, "canReply": True}, {"id": "B/2", "can": True, "canReply": False}]
+        self.g = Google.__new__(Google); self.g.bad, self.g.one = server.Bad, threading.Lock()
+        self.g.load = lambda n, d: {"calendars": [], "events": events}
+        def ask(ops): self.asked.append(ops); return [{"ok": True}]
+        self.g.ask = ask
+    def tearDown(self): self.dir.cleanup()
+
+    def test_only_the_answer_is_sent(self):
+        self.g.edit({"do": "reply", "id": "A/1", "reply": "maybe", "title": "Sneaky", "start": "2030-01-01T10:00", "end": "2030-01-01T11:00"})
+        self.assertEqual(self.asked, [[{"do": "reply", "id": "A", "at": 1, "reply": "maybe"}]])
+
+    def test_refuses(self):
+        for b in ({"id": "A/1", "reply": "sure"}, {"id": "A/1"}, {"id": "B/2", "reply": "yes"}, {"id": "C/3", "reply": "yes"}):
+            with self.assertRaises(server.Bad): self.g.edit({"do": "reply", **b})
+        with self.assertRaises(server.Bad): self.g.edit({"do": "delete", "id": "A/1"})  # being invited doesn't let him delete it
+        self.assertEqual(self.asked, [])
 
 
 if __name__ == "__main__": unittest.main()

@@ -52,3 +52,7 @@ PLANNER_MAC = your-mac.your-tailnet.ts.net
 for t in test_*.py; do python3 $t; done
 cd web && npx vitest run
 ```
+
+## License
+
+Planner is under the [MIT license](LICENSE). The Figtree font in `iPhone/Both/` keeps its own license, the SIL Open Font License 1.1.

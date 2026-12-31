@@ -1,8 +1,11 @@
-import { expect, test } from 'vitest'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import type { Item, RawEvent, State } from '../lib/types'
 import { alerts, apply, picture, reader, type Prefs } from './rules'
 
 const now = new Date(2026, 11, 29, 9, 0), today = '2026-12-29'
+// Repeats only come round from the real today on, so the clock has to agree with `now`.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'], now }) })
+afterAll(() => { vi.useRealTimers() })
 const item = (id: string, x: Partial<Item> = {}): Item => ({ id, kind: 'plan', title: id, status: 'To do', area: 'Projects', project: 'Fan', day: '', time: '', minutes: 30, size: '', due: '', repeat: '', next: '', chat: '', notes: '', path: '', done: '', source: '', took: null, tookGuess: false, guessed: false, accepted: '', tab: 'Fan', ...x })
 const event = (title: string, h: number, x: Partial<RawEvent> = {}): RawEvent => ({ id: title, title, start: new Date(2026, 11, 29, h).toISOString(), end: new Date(2026, 11, 29, h + 1).toISOString(), allDay: false, calendar: 'c', free: false, declined: false, place: '', ...x })
 const state = (items: Item[], events: RawEvent[] = []) => ({ items, colors: { Fan: { color: '#123456', own: false } }, tabs: [], names: { courses: [], projects: [], students: [] }, settings: { dayStart: 8, dayEnd: 23, calendars: {} }, calendar: { status: 'ok', calendars: [{ id: 'c', title: 'Mine', source: '', extra: false, color: '' }], events } }) as unknown as State

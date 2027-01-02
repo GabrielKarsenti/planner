@@ -298,8 +298,12 @@ class Torture(Case):
                 out, err = p.communicate(timeout=90)
                 if stop and k == 0 and p.returncode: maybe.update(touched); continue
                 self.assertEqual(p.returncode, 0, err.decode()[-800:])
-                for o in json.loads(out):
-                    self.assertFalse(o.get("missing") and not set(touched) & maybe, (steps, o)); self.assertFalse(o.get("lost"), o)
+                outs = json.loads(out)
+                for j, o in enumerate(outs):
+                    if o.get("missing") and not set(touched) & maybe:  # fine only when the Mac couldn't undo a delete yet, he was told, and it still goes out: the task has to be back at the end
+                        t = steps[j][1]; self.assertIn(["delete", t], steps[:j], (steps, outs)); self.assertTrue(any("stays on your iPhone" in x for x in self.problems()), (steps, outs))
+                        if steps[j + 1:j + 2] != [["undo"]]: maybe.add(t)
+                    self.assertFalse(o.get("lost"), o)
                     if "no" in o or "again" in o: maybe.update(touched)  # he was told that it isn't undone
             if stop: time.sleep(0.8)
         time.sleep(0.8); self.connection("ok"); self.phone(["refresh"]); self.phone(["refresh"]); self.assertEqual(self.left(), [])

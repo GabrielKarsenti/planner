@@ -14,7 +14,8 @@ final class Store {
   private(set) var reached = true
   private(set) var working = false
   /// Changes the Mac doesn't have yet, and how many of those it couldn't save so far.
-  private(set) var waiting = 0, stuck = 0
+  private(set) var waiting = 0
+  private(set) var stuck = 0
   private(set) var updated: Date?
   var said: Said?
   var page = Page.today

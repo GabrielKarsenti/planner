@@ -1,11 +1,12 @@
 import * as Dialog from '@radix-ui/react-dialog'
 import { CalendarCheck, FileText, MessageCircle, NotebookText, Trash2, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { suggest } from '../lib/busy'
+import { suggest, waits } from '../lib/busy'
 import { hueOf } from '../lib/color'
 import { clock, dayLabel, fromMin, isDate } from '../lib/dates'
+import { lastPick, pageTabs, settle } from '../lib/home'
 import { AREAS, EVERY, shortName, topic, type Area, type Item, type Repeat } from '../lib/types'
-import { usePlanner } from '../store'
+import { GROUP, usePlanner } from '../store'
 import { Channel } from './Row'
 import { SendOff } from './Send'
 import { TookField } from './Took'
@@ -14,11 +15,18 @@ import { DayButton, DoneButton, DueButton, LengthSelect, TimeField } from './Whe
 const BLANK = { title: '', area: 'Personal' as Area, project: '', day: '', time: '', minutes: null as number | null, due: '', repeat: '' as Repeat, notes: '', status: 'To do', next: '', chat: '', took: null as number | null, done: '', ended: '', accepted: '' as Item['accepted'] }
 type Form = typeof BLANK
 
+/** A new task starts in the section that's open: the project picked on a page, or the page's general one. */
+function here({ view, tab, state, items }: ReturnType<typeof usePlanner>) {
+  if (view === 'week') return {}
+  const tabs = pageTabs(GROUP[view], state, items), t = tabs.length === 1 ? tabs[0] : tabs.find(t => t.name === tab), { area, project } = t ?? settle({ area: 'Personal', project: '' }, tabs, lastPick(tabs))
+  return { area, project }
+}
+
 export function EditSheet() {
   const p = usePlanner(), e = p.editing && !('event' in p.editing) ? p.editing : null, item = e && 'item' in e ? e.item : null
   return (
     <Dialog.Root open={!!e} onOpenChange={o => !o && p.edit(null)}>
-      <Dialog.Portal><Dialog.Overlay className="veil" /><Dialog.Content className="sheet" aria-describedby={undefined} tabIndex={-1} onOpenAutoFocus={ev => { if (!(ev.currentTarget as HTMLElement).contains(document.activeElement)) { ev.preventDefault(); (ev.currentTarget as HTMLElement).focus() } }}>{e && <Sheet key={item?.id ?? 'new'} item={item} first={{ ...BLANK, ...('fresh' in e ? e.fresh : e.item) } as Form} />}</Dialog.Content></Dialog.Portal>
+      <Dialog.Portal><Dialog.Overlay className="veil" /><Dialog.Content className="sheet" aria-describedby={undefined} tabIndex={-1} onOpenAutoFocus={ev => { if (!(ev.currentTarget as HTMLElement).contains(document.activeElement)) { ev.preventDefault(); (ev.currentTarget as HTMLElement).focus() } }}>{e && <Sheet key={item?.id ?? 'new'} item={item} first={{ ...BLANK, ...('fresh' in e ? { ...here(p), ...e.fresh } : e.item) } as Form} />}</Dialog.Content></Dialog.Portal>
     </Dialog.Root>
   )
 }
@@ -33,7 +41,7 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
     if (item && !dirty) return p.edit(null)
     if (await keep()) p.edit(null)
   }
-  const keep = (also: Partial<Form> = {}, said = item ? `Saved “${f.title}”` : `Added “${f.title}”`) => p.change([item ? { op: 'update', id: item.id, changes: { ...changes, ...also }, ...('notes' in changes ? { notesWere: start.notes } : {}) } : { op: 'create', fields: { ...Object.fromEntries(keys.map(k => [k, f[k]])), ...also } }], said)
+  const keep = (also: Partial<Form> = {}, said = `${item ? 'Saved' : 'Added'} “${f.title}”${!item || 'day' in changes || 'time' in changes ? waits(f, p.today) : ''}`) => p.change([item ? { op: 'update', id: item.id, changes: { ...changes, ...also }, ...('notes' in changes ? { notesWere: start.notes } : {}) } : { op: 'create', fields: { ...Object.fromEntries(keys.map(k => [k, f[k]])), ...also } }], said)
   const on = !!f.accepted && isDate(f.day) && !!f.time
   /** When it would go on the calendar: the day and time picked here, or the free time the planner finds for it. */
   const slot = useMemo(() => {
@@ -80,7 +88,7 @@ function Sheet({ item, first }: { item: Item | null; first: Form }) {
         {f.status !== 'Done' && <p className="on-cal" data-on={on || undefined}><CalendarCheck size={15} />{on ? <><span>On your calendar</span><button type="button" onClick={() => set({ accepted: '' })}>Take it off</button></> : <span>{slot ? `Not on your calendar. ${f.time ? 'It would go on' : 'There’s room'} ${says(slot).replace(/^(Today|Tomorrow)/, x => x.toLowerCase())}.` : 'Not on your calendar. Pick a day and time to accept it.'}</span>}</p>}
         <ChatPick value={f.chat} near={item?.tab || (f.area === 'Classes' ? 'School' : f.project)} onChange={chat => set({ chat })} />
         {(!open || f.notes) && <label className="line tall"><span>Notes</span>{open ? <BodyText text={f.notes} /> : <textarea rows={6} value={f.notes} onChange={e => set({ notes: e.target.value })} />}</label>}
-        {item && <p className="links"><a href={`obsidian://open?path=${encodeURIComponent(item.path)}`}><NotebookText size={15} />Open in Obsidian</a>{f.chat && <a href={f.chat}><MessageCircle size={15} />Open the chat</a>}{files(item.notes).map(([name, link]) => <button type="button" key={link} title={name} onClick={() => p.openFile(item.id, link)}><FileText size={15} /><span>{name}</span></button>)}</p>}
+        {item && <p className="links">{p.state.has?.obsidian !== false && <a href={`obsidian://open?path=${encodeURIComponent(item.path)}`}><NotebookText size={15} />Open in Obsidian</a>}{f.chat && <a href={f.chat}><MessageCircle size={15} />Open the chat</a>}{files(item.notes).map(([name, link]) => <button type="button" key={link} title={name} onClick={() => p.openFile(item.id, link)}><FileText size={15} /><span>{name}</span></button>)}</p>}
       </div>
       <footer>{item && !open ? <button type="button" className="btn plain danger" onClick={() => { p.change([{ op: 'delete', id: item.id }], `Deleted “${item.title}”`); p.edit(null) }}><Trash2 size={15} />Delete</button> : <i />}<span className="yes"><button className={on || f.status === 'Done' ? 'btn' : 'btn plain'} disabled={!f.title.trim() || (!!item && !dirty)}>{item ? 'Save changes' : 'Add task'}</button>{!on && f.status !== 'Done' && <button type="button" className="btn" disabled={!slot || !f.title.trim()} title={slot ? `Put it on your calendar for ${says(slot)}` : undefined} onClick={accept}><CalendarCheck size={15} />Accept</button>}</span></footer>
     </form>
@@ -93,6 +101,7 @@ const files = (text: string) => [...text.matchAll(/\[([^\]]+)\]\((file:\/\/\/[^)
 /** Ties a card to one of the chats in Claude's sidebar. The card's own section comes first. */
 function ChatPick({ value, near, onChange }: { value: string; near: string; onChange: (link: string) => void }) {
   const { chats } = usePlanner().state, sections = [...new Set(chats.map(c => c.tab))].sort((a, b) => Number(b === near) - Number(a === near))
+  if (!chats.length && !value) return null
   return <label className="line"><span>Claude chat</span><select value={value} onChange={e => onChange(e.target.value)}><option value="">None</option>{value && !chats.some(c => c.link === value) && <option value={value}>Linked chat</option>}
     {sections.map(s => <optgroup key={s} label={s}>{chats.filter(c => c.tab === s).map(c => <option key={c.id} value={c.link}>{c.title}</option>)}</optgroup>)}</select></label>
 }

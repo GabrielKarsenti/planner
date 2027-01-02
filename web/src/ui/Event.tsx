@@ -17,12 +17,12 @@ export function EventSheet() {
 }
 
 function Sheet({ ev, moved }: { ev: Ev; moved?: EventChange }) {
-  const p = usePlanner(), was = eventTimes(ev), first = { ...was, ...moved }, days = Math.round((+new Date(was.end) - +new Date(was.start)) / 864e5)
-  const [title, setTitle] = useState(ev.title), [place, setPlace] = useState(ev.place), [day, setDay] = useState(first.start.slice(0, 10)), [time, setTime] = useState(first.start.slice(11)), [minutes, setMinutes] = useState(Math.round((+new Date(first.end) - +new Date(first.start)) / 60000))
+  const p = usePlanner(), was = eventTimes(ev), first = { ...was, ...moved }, wall = (t: string) => Date.parse(`${t}Z`) / 60000, days = Math.round((wall(was.end) - wall(was.start)) / 1440) // by the clock on the wall, so a clock change doesn't alter it
+  const [title, setTitle] = useState(ev.title), [place, setPlace] = useState(ev.place), [day, setDay] = useState(first.start.slice(0, 10)), [time, setTime] = useState(first.start.slice(11)), [minutes, setMinutes] = useState(wall(first.end) - wall(first.start))
   const end = () => { const t = toMin(time) + minutes; return `${plus(day, Math.floor(t / 1440))}T${fromMin(t % 1440)}` }
   const times = ev.allDay ? { start: `${day}T00:00`, end: `${plus(day, days)}T00:00`, allDay: true } : { start: `${day}T${time}`, end: end(), allDay: false }
   const c: EventChange = { ...(title.trim() !== ev.title && { title: title.trim() }), ...(place.trim() !== ev.place && { place: place.trim() }), ...((times.start !== was.start || times.end !== was.end) && times) }, dirty = Object.keys(c).length > 0, ok = !!title.trim() && !!day && !!time
-  const save = async () => { if (ok && dirty && await p.changeEvent(ev, c, `Saved “${title.trim()}” in your calendar`)) p.edit(null) }
+  const [busy, setBusy] = useState(false), save = async () => { if (!ok || !dirty || busy) return; setBusy(true); if (await p.changeEvent(ev, c, `Saved “${title.trim()}” in your calendar`)) p.edit(null); else setBusy(false) }
   return (
     <form data-p={ev.hue} onSubmit={e => { e.preventDefault(); save() }}>
       <header><Dialog.Title className="sr">Calendar event</Dialog.Title><span className="channel" data-p={ev.hue}>{ev.calendar}</span><Dialog.Close className="sq" aria-label="Close"><X size={18} /></Dialog.Close></header>
@@ -37,7 +37,7 @@ function Sheet({ ev, moved }: { ev: Ev; moved?: EventChange }) {
         {ev.repeats && <p className="hint">This event repeats. Only this day changes. To change them all, use Google Calendar.</p>}
         {!!ev.guests && <p className="hint" data-late>Other people are invited. Google may email them when you save or delete this, and it can’t be undone here.</p>}
       </div>
-      <footer><button type="button" className="btn plain danger" onClick={() => { p.edit(null); p.changeEvent(ev, null, `Deleted “${ev.title}” from your calendar`) }}><Trash2 size={15} />Delete</button><button className="btn" disabled={!ok || !dirty}>Save changes</button></footer>
+      <footer><button type="button" className="btn plain danger" onClick={() => { p.edit(null); p.changeEvent(ev, null, `Deleted “${ev.title}” from your calendar`) }}><Trash2 size={15} />Delete</button><button className="btn" disabled={!ok || !dirty || busy}>{busy ? 'Saving…' : 'Save changes'}</button></footer>
     </form>
   )
 }

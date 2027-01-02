@@ -1,9 +1,9 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { useDroppable } from '@dnd-kit/core'
 import { cardsIn } from '../lib/board'
-import { byDue, byTime, inOrder, listOf, LISTS, planned, type List } from '../lib/busy'
+import { byDue, byTime, LISTS, waiting, type List } from '../lib/busy'
 import { clock, gap, plus, sundayOf } from '../lib/dates'
-import type { Area, Item, Tab } from '../lib/types'
+import type { Item, Tab } from '../lib/types'
 import { usePlanner } from '../store'
 import { AddTask } from './Bits'
 import { Row } from './Row'
@@ -52,7 +52,7 @@ export function Assignments({ items, project }: { items: Item[]; project: string
     <Pane to="">
       <AddTask area="Classes" project={project || undefined} />
       <Select short />
-      {!mine.length && <p className="empty">No assignments right now. New ones come in from Canvas and Gradescope, or add your own, such as “ENGR 110 reading due Tuesday”.</p>}
+      {!mine.length && <p className="empty">No assignments right now. New ones come in from Canvas and Gradescope, or add your own, such as “BIO 110 reading due Tuesday”.</p>}
       <Group name="Overdue" items={within('', p.today)} late />
       <Group name="Due this week" items={within(p.today, end)} />
       <Group name="Due next week" items={within(end, plus(end, 7))} />
@@ -85,37 +85,37 @@ function Noticed() {
 const EMPTY: Record<List, string> = { 'To do soon': 'Nothing waiting. Drag a task here to take it off the calendar.', 'To do later': 'Drag a task here to put it off.', Tentative: 'For what waits on a reply or may not happen.' }
 /** How many tasks a list shows at first, so all three stay within reach. */
 const FIRST = 6
-/** One of the three lists. It stays when it's empty, so there's always somewhere to drop a task. */
+/** One of the three lists. It stays when it's empty, so there's always somewhere to drop a task. What he just added or dropped here is never folded away. */
 function Waiting({ name, items }: { name: List; items: Item[] }) {
-  const { setNodeRef, isOver } = useDroppable({ id: `list|${name}` }), [all, setAll] = useState(false), shown = all ? items : items.slice(0, FIRST)
+  const p = usePlanner(), { setNodeRef, isOver } = useDroppable({ id: `list|${name}` }), [all, setAll] = useState(false), shown = items.filter((i, n) => all || n < FIRST || p.justNow(i))
   return (
     <section ref={setNodeRef} className="bunch" aria-label={name}><h2>{name}<small>{items.length}</small></h2>
       <div className="drop" data-over={isOver || undefined}>{items.length ? shown.map(i => <Row key={i.id} item={i} show={['day', 'time']} />) : <p className="empty">{EMPTY[name]}</p>}</div>
-      {items.length > FIRST && <button className="more-rows" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${items.length}`}</button>}
+      {items.length > (all ? FIRST : shown.length) && <button className="more-rows" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${items.length}`}</button>}
     </section>
   )
 }
 
 /** The main page's list: every open task that isn't on the calendar, by how soon it should be done. */
 export function Everything() {
-  const p = usePlanner(), left = inOrder(p.live.filter(i => !planned(i, p.today, p.hints)))
+  const p = usePlanner(), left = waiting(p.live, p.today, p.hints)
   return (
     <Pane to="">
       <AddTask />
       <Moved />
       <Noticed />
       <Select />
-      {LISTS.map(l => <Waiting key={l} name={l} items={left.filter(i => listOf(i, p.today) === l)} />)}
+      {LISTS.map(l => <Waiting key={l} name={l} items={left[l]} />)}
     </Pane>
   )
 }
 
 /** Beside a page's calendar: its cards by status. */
-export function ProjectTasks({ items, tab, area }: { items: Item[]; tab?: Tab; area?: Area }) {
+export function ProjectTasks({ items, tab, among }: { items: Item[]; tab?: Tab; among?: Tab[] }) {
   const p = usePlanner(), live = items.filter(i => i.status !== 'Done')
   return (
     <Pane to="">
-      <AddTask area={tab?.area ?? area} project={tab?.project} />
+      <AddTask area={tab?.area} project={tab?.project} among={among} />
       <Select short />
       {!live.length && <p className="empty">Nothing open here.</p>}
       {(['To do', 'In progress', 'Later', 'Tentative'] as const).map(c => <Group key={c} name={c} items={cardsIn(live, c, p.state.order)} plain={!!tab} />)}

@@ -6,14 +6,15 @@ import WidgetKit
 final class Store {
   static let shared = Store()
   enum Page: Hashable { case today, tasks, search }
-  struct Said: Equatable { var text: String, undo: Undo?, bad = false; let id = UUID() }
-  enum Undo: Equatable { case unsent(String), sent(String) }
+  /// `undo` is the name of the change that can still be taken back.
+  struct Said: Equatable { var text: String, undo: String?, bad = false; let id = UUID() }
 
   private(set) var plan: Plan?
   private(set) var loaded = false
   private(set) var reached = true
   private(set) var working = false
-  private(set) var waiting = 0
+  /// Changes the Mac doesn't have yet, and how many of those it couldn't save so far.
+  private(set) var waiting = 0, stuck = 0
   private(set) var updated: Date?
   var said: Said?
   var page = Page.today
@@ -23,6 +24,8 @@ final class Store {
   var settings = false
   /// A tapped widget or reminder can come before the plan is there.
   private var wanted: String?
+  /// When the widgets last followed.
+  private var spreadAt = Date.distantPast
 
   init() {
     NotificationCenter.default.addObserver(forName: .addTask, object: nil, queue: .main) { _ in MainActor.assumeIsolated { Store.shared.checkAdd() } }
@@ -30,11 +33,19 @@ final class Store {
 
   /// Works out the plan from what's on the phone.
   func load() async {
-    let fresh = await Task.detached(priority: .userInitiated) { Rules.shared.plans().first }.value
-    withAnimation(.snappy) { plan = fresh }
-    waiting = Shelf.waiting().count; updated = Shelf.updated; loaded = true
-    if !(fresh?.days.contains { $0.day == day } ?? false) { day = fresh?.today ?? "" }
-    if let id = wanted, let row = fresh?.row(id) { task = row; wanted = nil }
+    if let fresh = await Task.detached(priority: .userInitiated, operation: { Rules.shared.plans().first }).value { withAnimation(.snappy) { plan = fresh } }
+    count(); loaded = true
+    if !(plan?.days.contains { $0.day == day } ?? false) { day = plan?.today ?? "" }
+    if let id = wanted, let row = plan?.row(id) { task = row; wanted = nil }
+  }
+  private func count() { let all = Shelf.waiting(); waiting = all.count; stuck = all.count(where: \.stuck); updated = Shelf.updated }
+
+  /// While the app is open: now and every minute, sooner while something still has to go out.
+  func watch() async {
+    while !Task.isCancelled {
+      await refresh()
+      try? await Task.sleep(for: .seconds(waiting > 0 || !reached ? 20 : 60))
+    }
   }
   func refresh() async {
     checkAdd()
@@ -42,36 +53,45 @@ final class Store {
     working = true
     let r = await Sync.shared.refresh()
     working = false; reached = r.reached
-    if let problem = r.problem { said = Said(text: problem, undo: nil, bad: true) }
-    await load(); await spread()
+    complain()
+    if r.changed || plan == nil { await load() } else { count() }
+    if r.changed || abs(spreadAt.timeIntervalSinceNow) > 600 { await spread() } // suggested times move on with the day
+  }
+  /// Says why something wasn't saved.
+  @discardableResult private func complain(_ more: String? = nil) -> Bool {
+    let why = Shelf.problems() + [more].compactMap { $0 }
+    if !why.isEmpty { said = Said(text: why.joined(separator: " "), undo: nil, bad: true) }
+    return !why.isEmpty
   }
   func act(_ ops: [Op], _ text: String) async {
-    let key = UUID().uuidString
+    let key = UUID().uuidString, hold = Hold()
+    defer { hold.end() }
     // Shown at once. The Mac hears about it right after.
     async let sending = Sync.shared.act(ops, key: key)
     try? await Task.sleep(for: .milliseconds(60))
     await load()
     let r = await sending
     reached = r.reached
-    if let problem = r.problem { said = Said(text: problem, undo: nil, bad: true) } else {
-      said = Said(text: r.reached || r.undo != nil ? text : "\(text). Your Mac gets it later.", undo: r.undo.map { .sent($0) } ?? .unsent(key))
-    }
+    if !complain(r.lost) { said = Said(text: Shelf.waiting().contains { $0.key == key } ? "\(text). Your Mac gets it later." : text, undo: key) }
     await load(); await spread()
   }
-  func undo(_ u: Undo) async {
+  func undo(_ key: String) async {
+    let hold = Hold()
+    defer { hold.end() }
     said = nil
-    switch u {
-    case .unsent(let key):
-      // It may have gone out in the meantime.
-      if Shelf.waiting().contains(where: { $0.key == key }) { Shelf.drop([key]) } else { said = Said(text: "Your Mac already has that change. Undo it there.", undo: nil, bad: true) }
-    case .sent(let token):
-      let r = await Sync.shared.undo(token)
-      if let problem = r.problem { said = Said(text: problem, undo: nil, bad: true) }
+    async let asking = Sync.shared.undo(key)
+    try? await Task.sleep(for: .milliseconds(60))
+    await load()
+    switch await asking {
+    case .yes: complain()
+    case .no(let why): complain(why)
+    case .tryAgain(let why): said = Said(text: why, undo: key, bad: true)
     }
     await load(); await spread()
   }
   /// Widgets and reminders follow every change.
   func spread() async {
+    spreadAt = .now
     await Task.detached(priority: .utility) { Rules.shared.draw() }.value
     WidgetCenter.shared.reloadAllTimelines()
     await Reminders.renew()
@@ -96,4 +116,11 @@ final class Store {
   func show(task id: String) { if let row = plan?.row(id) { adding = false; settings = false; task = row } else { wanted = id; Task { await load() } } }
   func show(day d: String) { page = .today; task = nil; if !d.isEmpty { day = d } }
   func checkAdd() { if Shelf.defaults.bool(forKey: "add") { Shelf.defaults.removeObject(forKey: "add"); adding = true } }
+}
+
+/// Keeps the app running for the seconds it takes to send, even if he leaves it right after a tap.
+@MainActor private final class Hold {
+  private var id = UIBackgroundTaskIdentifier.invalid
+  init() { id = UIApplication.shared.beginBackgroundTask { self.end() } }
+  func end() { if id != .invalid { UIApplication.shared.endBackgroundTask(id); id = .invalid } }
 }

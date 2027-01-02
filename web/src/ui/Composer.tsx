@@ -134,7 +134,7 @@ function Composer() {
                 <DueButton value={d.due} onChange={due => set(i, { due })} />
               </div>
               {d.due && isDate(d.day) && d.day > d.due && <p data-late>This day is after the deadline.</p>}
-              {(d.item || d.repeat || d.notes || d.picked) && <p>{[d.item && `Already in ${d.project || d.area}`, d.repeat && EVERY[d.repeat], d.notes, d.picked && (d.day ? 'Put on your most open day soon' : 'No room in the next three days, so it waits in To do soon')].filter(Boolean).join('. ')}</p>}
+              {(d.item || d.repeat || d.notes || d.picked) && <p>{[d.item && `Already in ${d.project || d.area}`, d.repeat && EVERY[d.repeat], d.notes, d.picked && (d.day ? 'Put on your most open day soon' : 'No room in the next three days, so it waits in To do soon')].filter(Boolean).join('. ')}{d.fresh && <> <button className="link" onClick={() => touch(r => r.map((x, n) => (n === i && x.fresh ? { ...x, ...x.fresh, item: undefined, fresh: undefined } : x)))}>Make it a new task</button></>}</p>}
             </li>))}
           </ul>
           <button ref={add} className="btn full" disabled={!rows.length || rows.some(d => !d.title.trim())} onClick={save}>{rows.some(r => r.item) ? 'Plan' : 'Add'} {rows.length === 1 ? 'this task' : `${rows.length} tasks`} <kbd>⌘</kbd><kbd>↵</kbd></button>

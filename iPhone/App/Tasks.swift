@@ -18,7 +18,7 @@ struct TasksScreen: View {
               Tasks(name: "To do soon", rows: plan.soon); Tasks(name: "To do later", rows: plan.later); Tasks(name: "Tentative", rows: plan.tentative)
               if plan.soon.isEmpty, plan.later.isEmpty, plan.tentative.isEmpty { Nothing(text: "Every task has a day.") }
             case .planned:
-              ForEach(plan.days) { d in Tasks(name: d.date == d.name ? d.name : "\(d.name), \(d.date.components(separatedBy: ", ").last ?? "")", rows: d.rows.filter { $0.isTask && !$0.again }, day: false) }
+              ForEach(plan.days) { d in Tasks(name: d.date == d.name ? d.name : "\(d.name), \(d.date.components(separatedBy: ", ").last ?? "")", rows: d.rows.filter { $0.isTask && !$0.again && !$0.isTail }, day: false) }
               Tasks(name: "Done today", rows: plan.done, day: false)
               if plan.done.isEmpty, plan.days.allSatisfy({ $0.tasks == 0 }) { Nothing(text: "Nothing planned this week.") }
             case .due:
@@ -126,7 +126,7 @@ struct RowView: View {
         .padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
       }
       .buttonStyle(Press())
-      if row.kind == .hint, !row.waiting {
+      if row.kind == .hint, !row.isTail {
         Button { store.accept(row) } label: { Text("Accept").font(.fig(13, .semibold, .footnote)).foregroundStyle(Shade(row.color).ink).padding(.horizontal, 10).frame(height: 28).overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Shade(row.color).ink, style: StrokeStyle(lineWidth: 1, dash: [3, 2.5])) }.padding(.top, 9).padding(.leading, 8).frame(minHeight: 44, alignment: .top).contentShape(.rect) }
           .buttonStyle(Press()).fixedSize().accessibilityLabel("Accept \(row.clock) for \(row.title)")
       }

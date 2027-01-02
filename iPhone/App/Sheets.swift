@@ -65,6 +65,8 @@ struct AddSheet: View {
   @Environment(\.dismiss) private var dismiss
   @State private var words = ""
   @State private var drafts: [Draft] = []
+  /// A second tap while the sheet closes shouldn't add it twice.
+  @State private var saved = false
   @FocusState private var typing: Bool
   var body: some View {
     SheetPage(title: "Add task") {
@@ -102,6 +104,8 @@ struct AddSheet: View {
   }
   private func save() {
     let text = words
+    guard !saved, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    saved = true
     Task {
       let all = await read(text)
       // Before the first connection the class and project names aren't known, so the words are kept as they are.
@@ -146,8 +150,7 @@ struct TaskSheet: View {
         }
       }
       .padding(.bottom, 2)
-      if row.waiting { Hint(text: "You can change this once your Mac has it.") }
-      if row.kind == .hint, !row.waiting {
+      if row.kind == .hint, !row.isTail {
         let s = Shade(row.color)
         HStack(spacing: 10) {
           VStack(alignment: .leading, spacing: 1) { Text("Suggested time").font(.fig(13, .medium, .footnote)); Text("\(row.dayName), \(row.range.isEmpty ? row.clock : row.range)").font(.fig(16, .semibold)) }.foregroundStyle(s.ink)
@@ -169,12 +172,11 @@ struct TaskSheet: View {
           Switch(name: "Deadline", on: $hasDue)
           if hasDue { Line(name: "Due") { DatePicker("Due", selection: $due, displayedComponents: .date).labelsHidden() } }
         }
-        .disabled(row.waiting)
         if hasDay { Hint(text: hasTime ? (row.accepted || changes["accepted"] != nil ? "This time goes on your calendar, and you get a reminder." : "Accept this time to put it on your calendar.") : "Without a time, Planner suggests one.") }
       }
       if !row.notes.isEmpty { Panel(name: "Notes") { Text(row.notes).font(.fig(15)).foregroundStyle(Color.words).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(13) } }
     } foot: {
-      if open, !row.waiting {
+      if open {
         Foot {
           if !row.open { Button("Delete") { asking = true }.font(.fig(16, .medium)).foregroundStyle(Color.overdue).frame(minWidth: 84, minHeight: 46).contentShape(.rect).buttonStyle(Press()) }
           Button("Save") { save() }.buttonStyle(Wide()).disabled(changes.isEmpty)
@@ -270,10 +272,12 @@ struct Length: View {
     HStack(spacing: 0) {
       Button { step(-1) } label: { Square(icon: "minus") }.disabled(minutes <= 5)
       Text(minutes < 60 ? "\(minutes) min" : Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes], width: .narrow))).font(.fig(15, .medium)).monospacedDigit().foregroundStyle(Color.words).frame(minWidth: 64)
-      Button { step(1) } label: { Square(icon: "plus") }.disabled(minutes >= 480)
+      Button { step(1) } label: { Square(icon: "plus") }.disabled(minutes >= Self.most)
     }
     .buttonStyle(Press()).buttonRepeatBehavior(.enabled)
     .accessibilityElement(children: .ignore).accessibilityLabel("Takes").accessibilityValue("\(minutes) minutes").accessibilityAdjustableAction { step($0 == .increment ? 1 : -1) }
   }
-  private func step(_ way: Int) { let by = minutes > 60 || (minutes == 60 && way > 0) ? 15 : 5; minutes = min(480, max(5, minutes + way * by)) }
+  private func step(_ way: Int) { let by = minutes > 60 || (minutes == 60 && way > 0) ? 15 : 5; minutes = min(Self.most, max(5, minutes + way * by)) }
+  /// A day, the most a note can hold.
+  private static let most = 1440
 }

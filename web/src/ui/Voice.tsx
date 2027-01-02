@@ -51,7 +51,7 @@ export function Voice() {
     try {
       const r = await p.voice<{ plans: Said[]; changed: string }>({ do: 'plan', text: said, days: dayWords(today), places: [...AREAS, ...n.projects, ...n.courses.filter(c => !n.past?.includes(c)), ...(n.lifestyle ?? [])], tasks: live.map(shortName) })
       if (job.current !== mine) return
-      const rows = fromSpeech(r.plans, r.changed, live, n, today, now, state.settings, info)
+      const rows = fromSpeech(r.plans, r.changed, live, n, today, now, state.settings, info, said)
       setOn('')
       if (!rows.length) return setProblem('I didn’t hear a plan in that. Try again and say what you want to get done.')
       setText(''); p.setSpoken({ rows, text: said }); p.setWriting(true)

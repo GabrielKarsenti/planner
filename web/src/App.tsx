@@ -1,6 +1,7 @@
 import { DndContext, DragOverlay, KeyboardSensor, PointerSensor, pointerWithin, rectIntersection, useSensor, useSensors, type CollisionDetection, type DragEndEvent, type DragMoveEvent, type Modifier } from '@dnd-kit/core'
 import { memo, useEffect, useRef, useState, type ContextType } from 'react'
 import { Toaster } from 'sonner'
+import { oneClickEach } from './lib/twice'
 import { fromMin } from './lib/dates'
 import type { Column } from './lib/board'
 import { between, listOf, type List } from './lib/busy'
@@ -25,6 +26,7 @@ const Screen = memo(function Screen() {
       <Top />
       <main>
         {p.lost && <p className="lost" role="alert">{p.lost}</p>}
+        <Unread />
         {p.view === 'week' ? <WeekPage /> : <BoardsPage key={p.view} />}
       </main>
     </>
@@ -49,6 +51,7 @@ function Shell() {
   const [slot, setSlot] = useState<ContextType<typeof SlotContext>>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }), useSensor(KeyboardSensor))
 
+  useEffect(oneClickEach, [])
   useEffect(() => {
     const track = (e: PointerEvent) => { pointer.current = e.clientY }
     const key = (e: KeyboardEvent) => {
@@ -118,4 +121,12 @@ function Shell() {
       <Toaster position="bottom-center" offset={p.picked ? 84 : undefined} visibleToasts={1} duration={6000} toastOptions={{ className: 'toast' }} />
     </DndContext>
   )
+}
+
+/** Says so when a note can't be read, or only partly, so a task never goes missing quietly. */
+function Unread() {
+  const p = usePlanner(), all = p.state.unread ?? [], one = all[0]
+  if (!one) return null
+  const item = p.items.find(i => i.id === one.id), name = item ? shortName(item) : one.id.replace(/^\w+\//, '').replace(/\.md$/, '')
+  return <p className="lost" role="status">{item ? `“${name}”: ${one.why}, and the planner can’t read that.` : `The note “${name}” can’t be read. ${one.why}.`}{all.length > 1 && ` ${all.length - 1} more like it.`}{item && <> <button className="link" onClick={() => p.edit({ item })}>Open it</button></>}</p>
 }

@@ -18,6 +18,7 @@ NOT_BUSY = re.compile(r"avail\w*b\w*ty|avalab|holiday|birthday|motorsport", re.I
 name = lambda i: i["next"] if i["kind"] == "open" and i["next"] else i["title"]
 after = lambda day, n: (date.fromisoformat(day) + timedelta(n)).isoformat()
 gap = lambda a, b: (date.fromisoformat(b) - date.fromisoformat(a)).days
+when = lambda i: {k: i[k] for k in ("day", "time", "due")}
 
 
 def cycles(plans, today, step):
@@ -100,8 +101,10 @@ class Organizer:
         cals = {c["id"]: s.get("calendars", {}).get(c["id"], {}).get("busy", not c.get("extra") and not NOT_BUSY.search(c["title"])) for c in cal.get("calendars", [])}
         local = lambda t: datetime.fromisoformat(t.replace("Z", "+00:00")).astimezone()
         for e in self.events(cal.get("events", []), items):
-            if e["allDay"] or e["free"] or e["declined"] or not cals.get(e["calendar"]): continue
-            a, z = local(e["start"]), local(e["end"])
+            try:
+                if e["allDay"] or e["free"] or e["declined"] or not cals.get(e["calendar"]): continue
+                a, z = local(e["start"]), local(e["end"])
+            except (KeyError, ValueError, TypeError, AttributeError): continue  # an event without a real time takes no room
             while a < z:
                 end = min(z, (a + timedelta(1)).replace(hour=0, minute=0, second=0, microsecond=0))
                 busy[a.date().isoformat()].append((a.hour * 60 + a.minute, 1440 if end.date() > a.date() else end.hour * 60 + end.minute)); a = end
@@ -128,11 +131,21 @@ class Organizer:
                     if i["due"]: c["due"] = after(i["due"], gap(i["day"], to))
                 elif i["time"]: c["time"] = ""  # that hour has passed, so the page finds a new one and he accepts it again
                 ops.append({"op": "update", "id": k, "changes": c})
-            moved = [{"id": k, "title": name(items[k]), "from": items[k]["day"], "to": to} for k, to in moves.items()]
-            self.token = self.vault.change(ops[:100])["undo"] if ops else ""
-            self.saved = {**self.saved, "day": today, "moved": moved[:100]}; self.save()
-        if ops: self.wake()
-        return len(ops)
+            self.token = self.vault.change(ops, most=len(ops), skip=True)["undo"] if ops else ""  # a note that can't be changed right now doesn't keep the others from moving
+            now_ = {i["id"]: i for i in self.vault.items()} if ops else {}
+            moved = [{"id": k, "title": name(items[k]), "from": items[k]["day"], "to": to} for k, to in moves.items() if k in now_ and now_[k]["day"] == to]
+            trail = {k: t for k, t in self.trail().items() if k in items and t[-1][1] == when(items[k])}  # only while nobody else changed it
+            for m in moved: trail[m["id"]] = [*(trail.get(m["id"]) or [[0, when(items[m["id"]])]])[-14:], [time.time(), when(now_[m["id"]])]]
+            self.saved = {**self.saved, "day": today, "moved": moved, "trail": trail}; self.save()
+        if moved: self.wake()
+        return len(moved)
+
+    def trail(self):
+        """Where the tasks it moved were before, and since when. A phone that was offline then still talks about the old day."""
+        return self.saved.get("trail", {})
+
+    def renamed(self, moved):
+        if set(moved) & set(self.trail()): self.saved["trail"] = {moved.get(k, k): t for k, t in self.trail().items()}; self.save()
 
     def state(self):
         """What moved this morning, for the line above the list. It goes away once it's undone."""

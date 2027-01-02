@@ -33,7 +33,7 @@ function Cell({ day, fit, other }: { day: string; fit: number; other: boolean })
     ...info.allDay.map(ev => <EventLine key={`all-${ev.id}`} ev={ev} day={day} />),
     ...due.map(i => <button key={`due-${i.id}`} className="line-item due-line" data-p={hueOf(i)} data-late={day <= p.today || undefined} title={`${i.title} is due`} onContextMenu={p.menuFor({ item: i })} onClick={e => p.tap(i, e)}><Flag size={10} /><span>{shortName(i)}</span></button>),
     ...info.loose.map(i => <TaskLine key={`loose-${i.id}`} item={i} day={day} again={i.day !== day} />),
-    ...inTime(info.blocks).map(b => (b.ev ? <EventLine key={`ev-${b.id}`} ev={b.ev} day={day} b={b} /> : <TaskLine key={`${b.kind}-${b.id}`} item={b.item!} day={day} b={b} again={b.again} />)),
+    ...inTime(info.blocks).filter(b => !b.tail).map(b => (b.ev ? <EventLine key={`ev-${b.id}`} ev={b.ev} day={day} b={b} /> : <TaskLine key={`${b.kind}-${b.id}${b.again ? '-again' : ''}`} item={b.item!} day={day} b={b} again={b.again} />)),
   ]
   const shown = lines.length > fit ? lines.slice(0, fit - 1) : lines, open = () => p.setSpan(2, day)
   return (

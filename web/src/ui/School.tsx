@@ -9,11 +9,13 @@ const ago = (t: string) => { const m = Math.round((Date.now() - Date.parse(t)) /
 
 /** What Canvas and Gradescope are doing. Once he has signed in, both are checked every hour without a click. */
 export function SchoolSync() {
-  const p = usePlanner(), s = p.state.school
+  const p = usePlanner(), s = p.state.school, has = p.state.has
+  if (has?.app === false) return <div className="sync"><span className="site">Canvas and Gradescope need the Planner app on this Mac</span></div>
   return (
     <div className="sync">
       {SITES.map(([id, name]) => { const x = s[id], wait = x.doing.startsWith('Waiting'), stuck = x.problem === 'needs sign-in'
         if (x.doing) return <span key={id} className="site"><RefreshCw size={13} className="spin" />{wait ? `Waiting for you in the ${name} window` : `Checking ${name}`}</span>
+        if (!x.on && id === 'canvas' && has?.canvas === false) return <span key={id} className="site">Add your Canvas address in Settings</span>
         if (!x.on) return <button key={id} className="btn" onClick={() => p.school(id, 'sign in')}>Sign in to {name}</button>
         return <span key={id} className="site">
           <SiteMenu id={id} name={name} said={stuck ? 'Signed out' : x.checked ? ago(x.checked) : 'Not checked yet'} />

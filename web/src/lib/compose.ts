@@ -1,8 +1,8 @@
 import { isDate } from './dates'
-import type { Area, Draft, Item } from './types'
+import type { Area, Draft, Item, Repeat } from './types'
 
-/** A plan being checked. `item` is set when it's a task you already had. */
-export type Row = Draft & { item?: Item }
+/** A plan being checked. `item` is set when it's a task you already had, and `fresh` is what you said, in case it's a new task after all. */
+export type Row = Draft & { item?: Item; fresh?: { title: string; area: Area; project: string; repeat: Repeat; notes: string } }
 /** What was picked by hand. A place is written "Area|Project". */
 export interface Pick { place?: string; day: string; time: string; minutes: number | null; due: string }
 export const NOTHING: Pick = { day: '', time: '', minutes: null, due: '' }

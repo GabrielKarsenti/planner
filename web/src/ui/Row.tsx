@@ -13,7 +13,8 @@ export function CheckOff({ item }: { item: Item }) {
   if (p.picked && !done) return <button className="check box" role="checkbox" aria-checked={p.picked.includes(item.id)} aria-label={`Select “${shortName(item)}”`} onPointerDown={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); p.pick(item) }}><Check size={10} strokeWidth={4} /></button>
   return <button className="check" aria-pressed={done} aria-label={done ? `Put “${item.title}” back` : `Finish “${item.title}”`}
     onPointerDown={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}
-    onClick={e => { e.stopPropagation(); if (done) p.change([{ op: 'update', id: item.id, changes: { status: item.kind === 'plan' ? 'To do' : 'In progress' } }], `Put “${item.title}” back`); else p.finish(item) }}><Check size={10} strokeWidth={4} /></button>
+    // the second click of a double click would undo the first one, or finish the task that moved up under the pointer
+    onClick={e => { e.stopPropagation(); if (e.detail > 1) return; if (done) p.change([{ op: 'update', id: item.id, changes: { status: item.kind === 'plan' ? 'To do' : 'In progress' } }], `Put “${item.title}” back`); else p.finish(item) }}><Check size={10} strokeWidth={4} /></button>
 }
 export const Channel = ({ item }: { item: Pick<Item, 'area' | 'project'> & { tab?: string } }) => <span className="channel" data-p={hueOf(item, usePlanner().state.tabs)}><i>#</i>{item.project || item.area}</span>
 /** Open cards show the estimate. Finished ones show how long they took: “about” until the owner types his own time. */

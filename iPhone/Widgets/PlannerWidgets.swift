@@ -19,16 +19,16 @@ struct Glance: TimelineEntry {
 
   var rows: [Row] { (day?.left(at: date) ?? []).filter { $0.isTask || !tasksOnly } }
   var next: Row? { rows.first { $0.hasTime && $0.end > date } ?? rows.first }
-  var left: Int { rows.count(where: \.isTask) }
+  var left: Int { rows.count { $0.isTask && !$0.isTail } }
   /// Old enough that something may have changed on the Mac since.
   var isOld: Bool { updated.map { date.timeIntervalSince($0) > 6 * 3600 } ?? true }
 
   init(date: Date, plan: Plan?, tasksOnly: Bool = false) {
     self.date = date; self.tasksOnly = tasksOnly; updated = Shelf.updated
     guard var plan else { return }
-    // Checked off here while the Mac was out of reach. It's on its way.
-    let gone = Set(Shelf.waiting().flatMap(\.ops).filter { $0.op == .finish }.compactMap(\.id)), before = plan.first?.rows.count ?? 0
-    if !gone.isEmpty, !plan.days.isEmpty { plan.days[0].rows.removeAll { gone.contains($0.id) }; plan.due.removeAll { gone.contains($0.id) } }
+    // Checked off here and still on its way to the Mac.
+    let ends = Shelf.waiting().flatMap(\.ops).filter { $0.op == .finish }, before = plan.first?.rows.count ?? 0
+    if !ends.isEmpty, !plan.days.isEmpty { let gone = { (r: Row) in ends.contains { $0.finishes(r) } }; plan.days[0].rows.removeAll(where: gone); plan.due.removeAll(where: gone) }
     let checked = before - (plan.first?.rows.count ?? 0)
     day = plan.first; tomorrow = plan.days.dropFirst().first; done = plan.done.count + checked; due = plan.due
   }

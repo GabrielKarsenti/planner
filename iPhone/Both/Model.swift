@@ -11,10 +11,13 @@ struct Row: Codable, Hashable, Identifiable, Sendable {
   var minutes: Int, repeats: String, again: Bool, accepted: Bool, status: String, open: Bool, notes: String, place: String
   var wasDay: String, wasTime: String, waiting: Bool
   var lane: Int, lanes: Int, range: String, quiet: Bool
+  /// The part after midnight of one that began the evening before.
+  var tail: Bool?
 
   var isTask: Bool { !id.isEmpty }
   /// A later round of a repeating task can't be finished before the one that comes first.
-  var canFinish: Bool { isTask && !again && !waiting && kind != .done }
+  var canFinish: Bool { isTask && !again && kind != .done }
+  var isTail: Bool { tail ?? false }
   var start: Date { Date(timeIntervalSince1970: from) }
   var end: Date { Date(timeIntervalSince1970: to) }
   var hasTime: Bool { from > 0 }
@@ -71,10 +74,13 @@ struct Op: Codable, Hashable, Sendable {
   var was: [String: Value]?
 
   static func finish(_ row: Row) -> Op { Op(op: .finish, id: row.id, was: row.repeats.isEmpty ? nil : ["day": .text(row.wasDay)]) }
+  /// Whether this already finishes the round in that row. The one after it stays.
+  func finishes(_ row: Row) -> Bool { op == .finish && id == row.id && (row.repeats.isEmpty || was?["day"] == .text(row.wasDay)) }
   static func delete(_ row: Row) -> Op { Op(op: .delete, id: row.id) }
   static func update(_ row: Row, _ changes: [String: Value]) -> Op {
     let seen: [String: Value] = ["day": .text(row.wasDay), "time": .text(row.wasTime), "due": .text(row.due), "status": .text(row.status)]
-    return Op(op: .update, id: row.id, changes: changes, was: seen.filter { changes[$0.key] != nil })
+    // A time belongs to the day he saw it on, and nothing here is for a task that was finished in the meantime.
+    return Op(op: .update, id: row.id, changes: changes, was: seen.filter { changes[$0.key] != nil || $0.key == "status" || ($0.key == "day" && changes["time"] != nil && row.repeats.isEmpty) })
   }
   /// Says yes to a suggested time, which puts it on the real calendar. A repeating task keeps its day, and every round gets the time.
   static func accept(_ row: Row) -> Op {
@@ -100,4 +106,30 @@ enum Value: Codable, Hashable, Sendable {
 struct Draft: Codable, Hashable, Sendable { var fields: [String: Value], title: String, about: [String] }
 
 /// A change on its way to the Mac. The Mac saves each key once, so sending it twice is safe.
-struct Outgoing: Codable, Hashable, Sendable { var key: String, ops: [Op], at: Date }
+struct Outgoing: Codable, Hashable, Sendable {
+  var key: String, ops: [Op], at: Date
+  /// It went out at least once, so the Mac may have it even if no answer came.
+  var tried = false
+  /// Takes the change with this key back instead of making one.
+  var undo = false
+  /// The Mac answered that it couldn't save this right now.
+  var stuck = false
+  var id: String { undo ? "undo \(key)" : key }
+  /// The notes it touches. Changes to the same note have to arrive in order.
+  var notes: Set<String> { Set(ops.enumerated().map { n, o in o.id ?? "new/\(key)-\(n)" }) }
+}
+extension Outgoing {
+  private enum Name: CodingKey { case key, ops, at, tried, undo, stuck }
+  init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: Name.self), t = try c.decode(Double.self, forKey: .at)
+    self.init(key: try c.decode(String.self, forKey: .key), ops: try c.decode([Op].self, forKey: .ops),
+              at: Date(timeIntervalSince1970: t < 1.2e9 ? t + Date.timeIntervalBetween1970AndReferenceDate : t), // the first version counted from 2001
+              tried: try c.decodeIfPresent(Bool.self, forKey: .tried) ?? true, undo: try c.decodeIfPresent(Bool.self, forKey: .undo) ?? false, stuck: try c.decodeIfPresent(Bool.self, forKey: .stuck) ?? false)
+  }
+  /// The rules read this too, and they count in seconds since 1970.
+  func encode(to encoder: any Encoder) throws {
+    var c = encoder.container(keyedBy: Name.self)
+    try c.encode(key, forKey: .key); try c.encode(ops, forKey: .ops); try c.encode(at.timeIntervalSince1970, forKey: .at)
+    try c.encode(tried, forKey: .tried); try c.encode(undo, forKey: .undo); try c.encode(stuck, forKey: .stuck)
+  }
+}

@@ -14,12 +14,12 @@ export const SlotContext = createContext<{ column: string; index: number; height
 const RECENT = 15
 
 /** Trello-style columns. Drag cards between them, or up and down to put them in order. */
-export function Board({ items, tab, area, label }: { items: Item[]; tab?: Tab; area?: 'Classes'; label: (i: Item) => string }) {
+export function Board({ items, tab, area, among, label }: { items: Item[]; tab?: Tab; area?: 'Classes'; among?: Tab[]; label: (i: Item) => string }) {
   const { order } = usePlanner().state
-  return <div className="board page">{COLUMNS.map(c => <Lane key={c} name={c} cards={cardsIn(items, c, order)} tab={tab} area={area} label={label} />)}</div>
+  return <div className="board page">{COLUMNS.map(c => <Lane key={c} name={c} cards={cardsIn(items, c, order)} tab={tab} area={area} among={among} label={label} />)}</div>
 }
 
-function Lane({ name, cards, tab, area, label }: { name: Column; cards: Item[]; tab?: Tab; area?: 'Classes'; label: (i: Item) => string }) {
+function Lane({ name, cards, tab, area, among, label }: { name: Column; cards: Item[]; tab?: Tab; area?: 'Classes'; among?: Tab[]; label: (i: Item) => string }) {
   const { setNodeRef, isOver } = useDroppable({ id: `col|${name}` }), slot = useContext(SlotContext), [all, setAll] = useState(false)
   const shown = name === 'Done' && !all ? cards.slice(0, RECENT) : cards, others = shown.filter(i => i.id !== slot?.id), from = shown.findIndex(i => i.id === slot?.id)
   const aim = slot?.column === name && !(from >= 0 && (from === slot.index || name === 'Done')) ? slot : null, gap = aim && <div className="slot" style={{ height: aim.height }} />
@@ -33,7 +33,7 @@ function Lane({ name, cards, tab, area, label }: { name: Column; cards: Item[]; 
         {!shown.length && !aim && <p className="empty">{name === 'Done' ? 'Finished cards land here.' : 'Nothing here.'}</p>}
         {cards.length > shown.length && <button className="link" onClick={() => setAll(true)}>Show {cards.length - shown.length} older</button>}
       </div>
-      {name !== 'Done' && <AddTask area={area ?? tab?.area} project={tab?.project} status={name} card />}
+      {name !== 'Done' && <AddTask area={area ?? tab?.area} project={tab?.project} status={name} among={among} card />}
     </div></section>
   )
 }

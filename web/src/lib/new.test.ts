@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { comesRound } from './busy'
+import { comesRound } from './repeat'
 import { land, resolve } from './parse'
 const names = { courses: ['ENGR 130L'], projects: ['Swoop', 'Hunch'], students: ['Riley'], past: [], lifestyle: ['Gym'] }
 const ref = new Date('2026-12-28T10:00'), one = (w: string, to?: any) => land(resolve(w, ref, names)[0], w, names, to)

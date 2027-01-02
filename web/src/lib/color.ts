@@ -6,7 +6,8 @@ export function hueOf(i: Pick<Item, 'area' | 'project'> & { tab?: string }, tabs
   return i.tab || tabs.find(t => i.project && (t.project === i.project || t.name === i.project))?.name || tabs.find(t => t.area === i.area && !t.project && t.group !== 'new')?.name || i.project || i.area
 }
 
-const words = (s: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'iu')
+const made = new Map<string, RegExp>()
+const words = (s: string) => { let r = made.get(s); if (!r) made.set(s, r = new RegExp(`(^|[^\\p{L}\\p{N}])${s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'iu')); return r }
 /** An event goes by the class or project it names. Anything else has its calendar's color. */
 export function eventHue(title: string, calendar: string, area: Area, n: Names, tabs: Tab[]): string {
   const text = `${title} ${calendar}`, code = [...n.courses, ...(n.past ?? [])].find(c => text.toUpperCase().includes(c))

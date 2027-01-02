@@ -26,12 +26,12 @@ test('what has no time waits in the same lists as on the Mac', () => {
 })
 test('changes show before the Mac has them', () => {
   const s = state([item('a', { day: today }), item('gym', { day: today, repeat: 'Daily' }), item('jan', { day: '2026-12-31', repeat: 'Monthly', due: '2026-12-31' })])
-  const now = apply(s, [{ key: 'k', ops: [{ op: 'finish', id: 'a' }, { op: 'finish', id: 'gym' }, { op: 'finish', id: 'jan' }, { op: 'create', fields: { title: 'new', day: today } }] }], today).items
-  expect(now.map(i => [i.id, i.status, i.day, i.due])).toEqual([['a', 'Done', today, ''], ['gym', 'To do', '2026-12-30', ''], ['jan', 'To do', '2027-01-31', '2027-01-31'], ['new/k-3', 'To do', today, '']])
+  const then = apply(s, [{ key: 'k', ops: [{ op: 'finish', id: 'a' }, { op: 'finish', id: 'gym' }, { op: 'finish', id: 'jan' }, { op: 'create', fields: { title: 'new', day: today } }] }], now).items
+  expect(then.map(i => [i.id, i.status, i.day, i.due])).toEqual([['a', 'Done', today, ''], ['gym', 'To do', '2026-12-30', ''], ['jan', 'To do', '2027-01-31', '2027-01-31'], ['new/k-3', 'To do', today, '']])
   expect(apply(s, [{ key: 'k', ops: [{ op: 'delete', id: 'a' }, { op: 'update', id: 'gym', changes: { time: '10:00' } }] }]).items.map(i => i.time)).toEqual(['10:00', ''])
 })
 test('a finished task leaves the day and is counted', () => {
-  const p = plan(apply(state([item('a', { day: today })]), [{ key: 'k', ops: [{ op: 'finish', id: 'a' }] }], today))
+  const p = plan(apply(state([item('a', { day: today })]), [{ key: 'k', ops: [{ op: 'finish', id: 'a' }] }], now))
   expect([p.days[0].tasks, p.done.map(r => r.title)]).toEqual([0, ['a']])
 })
 test('the widgets get today at each moment it changes, then the next mornings', () => {
@@ -52,6 +52,14 @@ test('reminders come only for accepted tasks, not events or suggestions', () => 
 test('a repeating task can only be finished from its reminder', () => {
   const a = alerts(plan(state([item('gym', { day: today, time: '17:00', accepted: 'yes', repeat: 'Daily' })])), { ...all, brief: false }, now)
   expect(a.length).toBe(7); expect(new Set(a.map(x => x.kind))).toEqual(new Set(['repeat'])); expect(new Set(a.map(x => x.id)).size).toBe(7)
+})
+test('a task the Mac has not got yet reminds too, without buttons', () => {
+  const s = apply(state([]), [{ key: 'k', ops: [{ op: 'create', fields: { title: 'call', day: today, time: '14:00', accepted: 'yes' } }, { op: 'create', fields: { title: 'form', due: '2026-12-31' } }] }], now)
+  expect(alerts(plan(s), { ...all, brief: false }, now).map(a => [a.title, a.body.split('\n')[0], a.kind])).toEqual([['call', '2 PM to 2:30 PM · Personal', 'new'], ['Due tomorrow', 'form', 'new']])
+})
+test('a task past midnight reminds once', () => {
+  const a = alerts(plan(state([item('launch', { day: today, time: '23:00', minutes: 180, accepted: 'yes' })])), { ...all, brief: false }, now)
+  expect(a.map(x => [x.item, x.body])).toEqual([['launch', '11 PM to 2 AM · Fan']])
 })
 test('the morning summary and the deadline reminder', () => {
   const s = state([item('essay', { due: '2026-12-31' }), item('quiz', { due: '2026-12-31' }), item('form', { due: '2027-01-02', status: 'Later' })])

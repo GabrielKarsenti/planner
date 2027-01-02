@@ -86,7 +86,7 @@ struct DayPage: View {
 
   /// Whatever has no hour: all-day events, deadlines, and tasks that found no free time.
   private var loose: [Row] { day.rows.filter { !$0.hasTime } }
-  private var maybe: [Row] { day.rows.filter { $0.kind == .hint && !$0.waiting } }
+  private var maybe: [Row] { day.rows.filter { $0.kind == .hint && !$0.isTail } }
   private var hasTop: Bool { !day.allDay.isEmpty || !day.dues.isEmpty || !loose.isEmpty || maybe.count > 1 }
   private var top: some View {
     VStack(spacing: 0) {
@@ -125,17 +125,17 @@ struct BlockButton: View {
   @ScaledMetric(relativeTo: .footnote) private var ring = 16.0
   var row: Row, height: CGFloat
   var body: some View {
-    let ink = Shade(row.color).ink, one = height / ring * 16 < 46
+    let ink = Shade(row.color).ink, one = height / ring * 16 < 46, check = row.canFinish && !row.isTail, hint = row.kind == .hint && !row.isTail // one that ran past midnight has its buttons where it starts
     ZStack(alignment: .topLeading) {
-      let face = BlockFace(row: row, height: height, left: row.canFinish || row.kind == .done ? ring + 6 : 0, right: row.kind == .hint ? accept : 0)
+      let face = BlockFace(row: row, height: height, left: check || row.kind == .done ? ring + 6 : 0, right: hint ? accept : 0)
       if row.isTask { Button { store.task = row } label: { face.contentShape(.rect) }.buttonStyle(Press()).accessibilityLabel(says) } else { face.accessibilityElement(children: .ignore).accessibilityLabel(says) }
-      if row.canFinish || row.kind == .done {
+      if check || row.kind == .done {
         Button { store.finish(row) } label: {
           Ring(color: ink, size: ring, done: row.kind == .done).padding(.leading, 8).padding(.top, one ? 0 : 6).frame(width: ring + 18, height: min(height, 44), alignment: one ? .leading : .topLeading).contentShape(.rect)
         }
         .buttonStyle(Press()).disabled(row.kind == .done).opacity(row.kind == .done ? 0.6 : 1).accessibilityHidden(row.kind == .done).accessibilityLabel("Finish \(row.title)")
       }
-      if row.kind == .hint, !row.waiting {
+      if hint {
         Button { store.accept(row) } label: {
           Text("Accept").font(.fig(12, .semibold, .caption)).foregroundStyle(Color.card).fixedSize().padding(.horizontal, 9).frame(height: min(accept * 0.37, height - 4)).background(ink, in: .rect(cornerRadius: 4))
             .padding(.trailing, 4).padding(.top, one ? 0 : 4).frame(width: accept + 6, height: min(height, 44), alignment: one ? .trailing : .topTrailing).contentShape(.rect)
@@ -154,7 +154,7 @@ struct Actions: View {
   var row: Row
   var body: some View {
     if row.canFinish { Button("Finish", systemImage: "checkmark.circle") { store.finish(row) } }
-    if row.kind == .hint, !row.waiting { Button("Accept \(row.clock)", systemImage: "calendar.badge.checkmark") { store.accept(row) } }
+    if row.kind == .hint, !row.isTail { Button("Accept \(row.clock)", systemImage: "calendar.badge.checkmark") { store.accept(row) } }
     if row.canFinish, row.repeats.isEmpty { Button("Move to tomorrow", systemImage: "arrow.turn.up.right") { store.tomorrow(row) } }
     Button("Open", systemImage: "square.and.pencil") { store.task = row }
   }

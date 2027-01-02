@@ -10,7 +10,7 @@ final class Rules: @unchecked Sendable {
 
   private func call(_ name: String, _ with: [Any], file: String = "rules") -> Data? {
     lock.withLock {
-      #if DEBUG
+      #if DEBUG && os(iOS)
       let began = Date.now
       defer { NSLog("Planner rules: %@ took %.0f ms, %.1f MB free of the limit", name, Date.now.timeIntervalSince(began) * 1000, Double(os_proc_available_memory()) / 1e6) }
       #endif
@@ -30,18 +30,16 @@ final class Rules: @unchecked Sendable {
 
   /// The planner as it looks at each of these moments. Suggested times move on as the day goes by.
   func plans(at times: [Date] = [.now], days: Int = 7) -> [Plan] {
-    guard let state = Shelf.readState() else { return [] }
-    return call("plans", [state, text(Shelf.waiting()), times.map { $0.timeIntervalSince1970 * 1000 }, days]).flatMap { try? JSONDecoder().decode([Plan].self, from: $0) } ?? []
+    guard let (state, waiting, _) = Shelf.all() else { return [] }
+    return call("plans", [state, text(waiting), times.map { $0.timeIntervalSince1970 * 1000 }, days]).flatMap { try? JSONDecoder().decode([Plan].self, from: $0) } ?? []
   }
   func reminders(_ prefs: Prefs, now: Date = .now) -> [Reminder]? {
-    guard let state = Shelf.readState() else { return nil }
-    return call("reminders", [state, text(Shelf.waiting()), text(prefs), now.timeIntervalSince1970 * 1000]).flatMap { try? JSONDecoder().decode([Reminder].self, from: $0) }
+    guard let (state, waiting, _) = Shelf.all() else { return nil }
+    return call("reminders", [state, text(waiting), text(prefs), now.timeIntervalSince1970 * 1000]).flatMap { try? JSONDecoder().decode([Reminder].self, from: $0) }
   }
   /// The widgets' picture, saved for them so they follow the app at once.
   func draw() {
-    guard let state = Shelf.readState() else { return }
-    let tag = Shelf.readTag() ?? ""
-    guard let data = call("picture", [state, text(Shelf.waiting()), text(Prefs.load()), Date.now.timeIntervalSince1970 * 1000]) else { return }
+    guard let (state, waiting, tag) = Shelf.all(), let data = call("picture", [state, text(waiting), text(Prefs.load()), Date.now.timeIntervalSince1970 * 1000]) else { return }
     Shelf.savePicture(data, tag: tag)
   }
   func drafts(_ words: String, day: String = "", now: Date = .now) -> [Draft] {

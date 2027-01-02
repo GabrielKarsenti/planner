@@ -11,10 +11,23 @@ struct FinishTask: AppIntent {
   init(_ row: Row) { id = row.id; day = row.wasDay }
 
   func perform() async throws -> some IntentResult {
-    if let row = Shelf.readPicture()?.plan(at: .now)?.row(id), row.canFinish, row.repeats.isEmpty || row.wasDay == day { _ = await Sync.shared.act([.finish(row)]); await Reminders.drop(id) }
+    let row = Shelf.readPicture()?.plan(at: .now)?.row(id)
+    // Already done, or already on its next round: then the widget was only behind.
+    if let row, !row.canFinish || (!row.repeats.isEmpty && row.wasDay != day) { WidgetCenter.shared.reloadAllTimelines(); return .result() }
+    let op = row.map(Op.finish) ?? Op(op: .finish, id: id, was: ["day": .text(day)]) // not in the picture any more, so the Mac says what became of it
+    await Reminders.drop(id)
+    if await !patiently(.seconds(4), { _ = await Sync.shared.act([op]); await Reminders.tell() }) { Shelf.away = .now }
     WidgetCenter.shared.reloadAllTimelines()
     return .result()
   }
+}
+
+/// Waits for the work, but no longer than this. After that it goes on by itself, so a tap shows soon even when the Mac sleeps. False when it isn't done yet.
+func patiently(_ most: Duration, _ work: @escaping @Sendable () async -> Void) async -> Bool {
+  let (done, end) = AsyncStream.makeStream(of: Bool.self)
+  Task { await work(); end.yield(true) }
+  Task { try? await Task.sleep(for: most); end.yield(false) }
+  return await done.first { _ in true } ?? false
 }
 
 /// Opens the app ready to type. For the Control Center button, the Action button, Siri and Shortcuts.

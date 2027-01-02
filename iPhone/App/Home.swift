@@ -127,7 +127,7 @@ struct Status: View {
       HStack(alignment: .firstTextBaseline, spacing: 10) {
         Image(systemName: store.reached ? "icloud.and.arrow.up" : "icloud.slash").font(.system(size: 14)).foregroundStyle(Color.soft)
         VStack(alignment: .leading, spacing: 1) {
-          Text(store.reached ? "Sending to your Mac" : "Your Mac isn't answering").font(.fig(14, .semibold, .subheadline)).foregroundStyle(Color.words)
+          Text(!store.reached ? "Your Mac isn't answering" : store.stuck > 0 ? "Your Mac couldn't save \(store.stuck == 1 ? "a change" : "\(store.stuck) changes") yet" : "Sending to your Mac").font(.fig(14, .semibold, .subheadline)).foregroundStyle(Color.words)
           Text(detail).font(.fig(13, .regular, .footnote)).foregroundStyle(Color.soft)
         }
         Spacer(minLength: 0)

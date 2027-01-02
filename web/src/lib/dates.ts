@@ -1,10 +1,12 @@
-import { addDays, differenceInCalendarDays, format, parseISO } from 'date-fns'
+import { format, parseISO } from 'date-fns'
 
 const two = (n: number) => String(n).padStart(2, '0')
-export const iso = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}` // called thousands of times for one redraw, so it skips the library
-export const at = (day: string) => parseISO(day)
-export const plus = (day: string, n: number) => iso(addDays(at(day), n))
-export const gap = (from: string, to: string) => differenceInCalendarDays(at(to), at(from))
+// these four are called thousands of times for one redraw, so plain dates skip the library
+export const iso = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`
+export const at = (day: string) => (/^\d{4}-\d\d-\d\d$/.test(day) ? new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8)) : parseISO(day))
+export const plus = (day: string, n: number) => { const d = at(day); d.setDate(d.getDate() + n); return iso(d) }
+const count = (day: string) => { const d = at(day); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5 } // not by the clock, since a day can be 23 or 25 hours long
+export const gap = (from: string, to: string) => count(to) - count(from)
 export const isDate = (day: string) => /^\d{4}-/.test(day)
 export const mondayOf = (day: string) => plus(day, -((at(day).getDay() + 6) % 7))
 
@@ -29,6 +31,8 @@ export function clock(t: string | Date) {
   const h = Math.floor(m / 60) % 24
   return `${h % 12 || 12}${m % 60 ? ':' + String(m % 60).padStart(2, '0') : ''} ${h < 12 ? 'AM' : 'PM'}`
 }
+/** “9 to 10 AM”, “11 AM to 1 PM”, and “11:30 PM to 1 AM” when it runs past midnight. Both are minutes of the day it starts on. */
+export const range = (a: number, b: number) => `${clock(fromMin(a)).replace(Math.floor(a / 720) === Math.floor(b / 720) ? / [AP]M$/ : /$^/, '')} to ${clock(fromMin(b % 1440))}`
 export function hourName(h: number) { return h === 12 ? 'Noon' : h === 0 || h === 24 ? 'Midnight' : `${h % 12} ${h < 12 ? 'AM' : 'PM'}` }
 export function long(min: number) {
   const h = Math.floor(min / 60), m = Math.round(min % 60)

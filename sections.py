@@ -1,6 +1,7 @@
 """The project tabs and their Claude chats. Tabs are the sidebar sections in the Claude app, in the same order. Both are read from Claude's own files, which are never changed."""
-import json, threading
+import json, os, threading
 from pathlib import Path
+from notes import write
 
 CONFIG = Path.home() / "Library/Application Support/Claude/claude_desktop_config.json"
 SAME = {"Minecraft": "Minecraft Seed Hunting", "Website": "Website and Resume", "Internships": "Internship Search", "Laptop Cooling Sleeve": "Cooling Laptop",
@@ -9,7 +10,19 @@ LINK = "claude://claude.ai/epitaxy/"
 BROAD = {"Information and Optimization", "New Projects", "Other"}  # a chat's own section says more than these do
 FOLDERS = {"Software Projects": "software", "Engineering Projects": "engineering", "Professional": "professional", "New Projects": "new", "Lifestyle": "lifestyle"}  # each page of the planner is one top folder in Obsidian
 NAMED = {"Cooling Laptop": "engineering", "Website and Resume": "professional", "Internship Search": "professional", "Tutoring": "tutoring", "New Projects": "new", "Lifestyle": "lifestyle"}  # tabs whose folder has another name, or none
-LAST = ["Internship Search", "Tutoring", "Information and Optimization", "New Projects", "Lifestyle", "Other"]
+LAST = ["Internship Search", "Tutoring", "New Projects", "Lifestyle", "Other"]
+
+
+def files(folder):
+    """Claude's file for each chat. They sit two folders down. This runs on every look, so it stays away from the slower glob."""
+    def folders(d):
+        try:
+            with os.scandir(d) as found: return [f.path for f in found if f.is_dir()]
+        except OSError: return []
+    for d in [b for a in folders(folder) for b in folders(a)]:
+        try: names = os.listdir(d)
+        except OSError: continue
+        yield from (os.path.join(d, n) for n in names if n.startswith("local_") and n.endswith(".json"))
 
 
 class Sections:
@@ -30,7 +43,7 @@ class Sections:
             self.names = [names[i] for i in sorted(names, key=lambda i: order.get(i, 999))]
             self.chats = {chat.split(":", 1)[1]: names[g] for chat, g in book.get("assignments", {}).items() if g in names and ":" in chat}
             self.at = at
-            self.saved.parent.mkdir(parents=True, exist_ok=True); self.saved.write_text(json.dumps(self.names))
+            write(self.saved, json.dumps(self.names).encode())
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             if not self.names:
                 try: self.names = [n for n in json.loads(self.saved.read_text()) if isinstance(n, str)]
@@ -51,11 +64,11 @@ class Sections:
         """The open chats in every section, latest first. A chat is read again only when its file changed."""
         with self.lock:
             fresh = {}
-            for path in self.folder.glob("*/*/local_*.json"):
+            for path in files(self.folder):
                 try:
-                    at = path.stat().st_mtime_ns
+                    at = os.stat(path).st_mtime_ns
                     old = self.read.get(path)
-                    fresh[path] = old if old and old[0] == at else (at, self.talk(path))
+                    fresh[path] = old if old and old[0] == at else (at, self.talk(Path(path)))
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):  # half written; keep the last good copy
                     if path in self.read: fresh[path] = self.read[path]
             self.read = fresh
@@ -70,7 +83,7 @@ class Sections:
         for name in own + sorted({n for n in used if n and SAME.get(n, n) not in own and self.group(n) != "rest"}):
             group = self.group(name)
             area = {"Internship Search": "Internships", "Tutoring": "Tutoring", "Other": "Personal"}.get(name, "Lifestyle" if group == "lifestyle" else "Projects")
-            out.append({"name": name, "group": group, "area": area, "project": "Laptop Cooling Sleeve" if name == "Cooling Laptop" else name if name not in LAST or name == "Information and Optimization" else ""})
+            out.append({"name": name, "group": group, "area": area, "project": "Laptop Cooling Sleeve" if name == "Cooling Laptop" else name if name not in LAST else ""})
         return out
 
     def of(self, item, names):

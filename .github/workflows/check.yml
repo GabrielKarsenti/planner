@@ -1,0 +1,57 @@
+name: Check
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+env: { TZ: America/New_York }
+jobs:
+  page:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci
+        working-directory: web
+      - run: npx tsc --noEmit
+        working-directory: web
+      - run: npx vitest run
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - uses: actions/upload-artifact@v4
+        with: { name: dist, path: dist }
+  server:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          failed=
+          for t in test_*.py; do
+            [ "$t" = test_iphone.py ] && continue
+            echo "== $t"; /usr/bin/python3 "$t" || failed="$failed $t"
+          done
+          [ -z "$failed" ] || { echo "Failed:$failed"; exit 1; }
+  # People run dist/ without Node, so it's rebuilt here whenever the page's code changed and the checks passed.
+  dist:
+    needs: [page, server]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - run: |
+          git diff --quiet HEAD~1 -- web || echo "CHANGED=1" >> "$GITHUB_ENV"
+          git diff --quiet HEAD~1 -- dist || echo "BUILT=1" >> "$GITHUB_ENV"
+      - if: env.CHANGED && !env.BUILT
+        run: rm -rf dist
+      - if: env.CHANGED && !env.BUILT
+        uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - if: env.CHANGED && !env.BUILT
+        run: |
+          git add -A dist
+          git diff --cached --quiet && exit
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Rebuild the page"
+          git push

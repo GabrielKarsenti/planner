@@ -2,8 +2,10 @@ import type { Row } from './lib/compose'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { cardsIn, columnOf, placeBetween, statusFor, type Column } from './lib/board'
-import { AHEAD, dayInfo, late, readEvents, suggest, type DayInfo, type Hint, type List } from './lib/busy'
-import { clock, dayLabel, fromMin, iso, isDate, monthAfter, plus, short, toMin } from './lib/dates'
+import { AHEAD, dayInfo, late, readEvents, suggest, waits, type DayInfo, type Hint, type List } from './lib/busy'
+import { clock, dayLabel, fromMin, gap, iso, isDate, monthAfter, plus, short, toMin } from './lib/dates'
+import { finished, updated } from './lib/change'
+import { api, ask, sender, type Saved } from './lib/save'
 import { busyWith, MOST, WHO } from './lib/sent'
 import { type Area, type Draft, type Ev, type Item, type Op, type Reply, type Round, shortName, type State, type Tab } from './lib/types'
 import { HowLong } from './ui/Took'
@@ -13,6 +15,11 @@ export type View = 'week' | 'assignments' | 'software' | 'engineering' | 'profes
 export type Mode = 'board' | 'calendar'
 /** How much the calendar shows: this many days, or a month. */
 export type Span = 2 | 4 | 7 | 'month'
+let last: string | number | undefined
+/** Shows one message at a time. Each is a new one: a message that took over the place of one fading out would vanish with it, Undo and all. */
+const tell = (...said: Parameters<typeof toast>) => { if (last !== undefined) toast.dismiss(last); last = toast(...said) }
+/** How long a task he just added or changed stays in sight in a long list. */
+const IN_SIGHT = 10 * 60000
 export const SPANS: [Span, string][] = [[2, '2 days'], [4, '4 days'], [7, '7 days'], ['month', 'Month']]
 const VIEWS: View[] = ['week', 'assignments', 'software', 'engineering', 'professional', 'tutoring', 'new', 'lifestyle', 'other']
 export const GROUP: Record<Exclude<View, 'week'>, Tab['group']> = { assignments: 'school', software: 'software', engineering: 'engineering', professional: 'professional', tutoring: 'tutoring', new: 'new', lifestyle: 'lifestyle', other: 'rest' }
@@ -22,17 +29,16 @@ export interface EventChange { title?: string; place?: string; start?: string; e
 export type MenuAt = ({ event: Ev } | { item: Item }) & { x: number; y: number; from?: HTMLElement | null }
 export type Editing = { event: Ev; change?: EventChange } | { item: Item } | { fresh: Partial<Draft> } | null
 
-async function api<T>(path: string, body?: unknown): Promise<T> {
-  let r: Response
-  try { r = await fetch(path, body === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) } catch { throw new Error('The planner isn’t running. Double-click Start Planner to open it again.') }
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error(j.error ?? 'That didn’t save. Try again.')
-  return j
-}
-
 const stamp = (d: Date) => `${iso(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 /** An event's times the way the server takes them. An all-day one ends on its last day. */
 export const eventTimes = (e: Pick<Ev, 'start' | 'end' | 'allDay'>) => (e.allDay ? { start: `${iso(e.start)}T00:00`, end: `${iso(new Date(Math.max(+e.start, +e.end - 1000)))}T00:00`, allDay: true } : { start: stamp(e.start), end: stamp(e.end), allDay: false })
+
+/** The same event on another day, at another minute or with another length. It goes by the clock on the wall, so a night the clocks change doesn't make it longer. */
+export function movedTo(ev: Pick<Ev, 'start' | 'end' | 'allDay'>, day: string, minute?: number, length?: number) {
+  if (ev.allDay) { const last = new Date(Math.max(+ev.start, +ev.end - 1000)); return { start: `${day}T00:00`, end: `${plus(day, gap(iso(ev.start), iso(last)))}T00:00`, allDay: true } }
+  const at = (d: Date) => d.getHours() * 60 + d.getMinutes(), from = minute ?? at(ev.start), end = from + (length ?? gap(iso(ev.start), iso(ev.end)) * 1440 + at(ev.end) - at(ev.start))
+  return { start: `${day}T${fromMin(from)}`, end: `${plus(day, Math.floor(end / 1440))}T${fromMin(end % 1440)}`, allDay: false }
+}
 
 /** The class or project that's open, so new plans can go straight there. */
 function openTab(view: View, picked: string, s: State): { name: string; area: Area; project: string } | undefined {
@@ -53,6 +59,7 @@ function usePlannerState() {
   const [editing, setEditing] = useState<Editing>(null)
   const [menu, openMenu] = useState<MenuAt | null>(null)
   const [picked, setPicked] = useState<string[] | null>(null)
+  const [touched, setTouched] = useState(() => new Map<string, number>()) // what he just added or changed, and when
   const [spoken, setSpoken] = useState<{ rows: Row[]; text: string } | null>(null)
   const [writing, setWriting] = useState(() => location.hash === '#write')
   const [clockNow, setNow] = useState(() => new Date())
@@ -63,10 +70,24 @@ function usePlannerState() {
   const was = useRef(today)
   useEffect(() => { if (was.current !== today) { const old = was.current; was.current = today; setDay(d => (d === old ? today : d)) } }, [today])
 
+  /** What the Mac said last, word for word and read. `text` is empty while the page shows something the Mac hasn't confirmed. */
+  const real = useRef<{ text: string; state: State | null }>({ text: '', state: null }), asked = useRef(0), newest = useRef(0), changes = useRef(sender((key, ops) => api<Saved>('/api/change', { ops, key })))
   const load = useCallback(async () => {
     if (busy.current) return
-    try { const s = await api<State>('/api/state'); if (!busy.current) { setState(old => (JSON.stringify(old) === JSON.stringify(s) ? old : s)); setLost('') } } catch (e) { setLost((e as Error).message) }
+    const turn = ++asked.current
+    try {
+      const text = await ask('/api/state')
+      // an answer from before his last change, or one that was overtaken, would show old tasks again
+      if (busy.current || turn < newest.current) return
+      newest.current = turn
+      if (text !== real.current.text) { const state = JSON.parse(text) as State; real.current = { text, state }; setState(state) }
+      setLost('')
+    } catch (e) { setLost((e as Error).message) }
   }, [])
+  /** Shows something before the Mac has it. */
+  const show = useCallback((f: (s: State) => State) => { busy.current++; real.current.text = ''; setState(s => s && f(s)) }, [])
+  /** The Mac answered. If it said no, or didn't answer, the page goes back to what's really in the notes. */
+  const settle = useCallback((ok: boolean) => { busy.current--; newest.current = asked.current + 1; if (!ok) setState(real.current.state); load() }, [load])
   useEffect(() => {
     load()
     const tick = () => setNow(old => (Math.floor(+old / 60000) === Math.floor(Date.now() / 60000) ? old : new Date())) // the page only redraws when the minute changes
@@ -95,8 +116,8 @@ function usePlannerState() {
   const send = useCallback(async (id: string, what: 'claude' | 'swoop' | 'stop'): Promise<boolean> => {
     try {
       const r = await api<{ place?: string }>('/api/send', what === 'stop' ? { do: what, id } : { do: 'send', id, to: what })
-      if (what === 'claude') toast('Press Return in Claude to start it', { id: 'said', action: undefined, description: r.place ? `The chat goes in your ${r.place} section.` : undefined })
-      if (what === 'swoop') toast('Swoop started on it', { id: 'said', action: undefined, description: undefined })
+      if (what === 'claude') tell('Press Return in Claude to start it', { description: r.place ? `The chat goes in your ${r.place} section.` : undefined })
+      if (what === 'swoop') tell('Swoop started on it')
       return true
     } catch (e) { toast.error((e as Error).message); return false } finally { load() }
   }, [load])
@@ -104,15 +125,15 @@ function usePlannerState() {
   const sendAll = useCallback(async (ids: string[]) => {
     try {
       const { sent } = await api<{ sent: number }>('/api/send', { do: 'send all', ids })
-      toast(sent > 1 ? `Press Return in Claude to start all ${sent}` : 'Press Return in Claude to start it', { id: 'said', action: undefined, description: sent > 1 ? 'Each one gets its own chat.' : undefined })
+      tell(sent > 1 ? `Press Return in Claude to start all ${sent}` : 'Press Return in Claude to start it', { description: sent > 1 ? 'Each one gets its own chat.' : undefined })
       setPicked(null)
     } catch (e) { toast.error((e as Error).message) } finally { load() }
   }, [load])
   const pick = useCallback((i: Item) => {
     if (i.status === 'Done') return
     if (!picked?.includes(i.id)) {
-      if (busyWith(state?.sent[i.id])) { toast(`${WHO[state!.sent[i.id].to]} already has “${shortName(i)}”`, { id: 'said', action: undefined, description: undefined }); return }
-      if ((picked?.length ?? 0) >= MOST) { toast(`You can send up to ${MOST} at a time`, { id: 'said', action: undefined, description: undefined }); return }
+      if (busyWith(state?.sent[i.id])) { tell(`${WHO[state!.sent[i.id].to]} already has “${shortName(i)}”`); return }
+      if ((picked?.length ?? 0) >= MOST) { tell(`You can send up to ${MOST} at a time`); return }
     }
     setPicked(l => (l?.includes(i.id) ? l.filter(x => x !== i.id) : [...(l ?? []), i.id]))
   }, [picked, state])
@@ -128,60 +149,66 @@ function usePlannerState() {
 
   /** Shows the change at once, saves it to the notes, then reads the notes back. */
   const change = useCallback(async (ops: Op[], said: string, ask?: (id: string) => ReactNode): Promise<string[] | null> => {
-    busy.current++
-    setState(s => s && { ...s, items: s.items.flatMap(i => {
+    const going = changes.current.going(ops)
+    if (going) return going.then(r => r.ids, () => null) // a double click: the first one does it
+    const today = iso(new Date())
+    let ok = false
+    show(s => ({ ...s, items: s.items.flatMap(i => {
       const op = ops.find(o => 'id' in o && o.id === i.id)
       if (!op) return [i]
       if (op.op === 'delete') return []
-      if (op.op === 'finish') { const at = { done: op.done ?? iso(new Date()), ended: op.ended ?? '' }; return [i.repeat ? { ...i, log: [{ ...at, took: i.minutes ?? 30 }, ...(i.log ?? [])] } : { ...i, status: 'Done', ...at }] }
+      if (op.op === 'finish') return [finished(i, { done: op.done ?? today, ended: op.ended ?? fromMin(new Date().getHours() * 60 + new Date().getMinutes()) }, today)]
       if (op.op === 'session') return [{ ...i, log: i.log?.map(r => (r.done === op.was.done && r.ended === op.was.ended ? { done: op.done ?? r.done, ended: op.ended ?? r.ended, took: op.took ?? r.took } : r)) }]
-      return op.op === 'update' ? [{ ...i, ...op.changes, ...('minutes' in op.changes ? { guessed: false } : {}), ...('took' in op.changes ? { tookGuess: false } : {}), ...(op.changes.status === 'Done' && !op.changes.done ? { done: iso(new Date()) } : {}) } as Item] : [i]
-    }) })
+      return [op.op === 'update' ? updated(i, op.changes as Partial<Item>, today) : i]
+    }) }))
     try {
-      const r = await api<{ undo: string; ids: string[] }>('/api/change', { ops })
-      toast(said, { id: 'said', duration: ask ? 15000 : 6000, description: ask?.(r.ids[0]), action: { label: 'Undo', onClick: () => api('/api/undo', { token: r.undo }).then(load, e => toast.error(e.message)) } })
+      const r = await changes.current.send(ops)
+      ok = true
+      setTouched(was => new Map([...[...was].filter(([, at]) => Date.now() - at < IN_SIGHT), ...r.ids.filter(Boolean).map(id => [id, Date.now()] as const)]))
+      tell(said, { duration: ask ? 15000 : 6000, description: ask?.(r.ids[0]), action: { label: 'Undo', onClick: () => api('/api/undo', { token: r.undo }).then(load, e => toast.error(e.message)) } })
       return r.ids
-    } catch (e) { toast.error((e as Error).message); return null } finally { busy.current--; load() }
-  }, [load])
+    } catch (e) { toast.error((e as Error).message); return null } finally { settle(ok) }
+  }, [load, show, settle])
 
   /** Changes an event in the calendar itself. The Mac passes it on to Google. */
   const changeEvent = useCallback(async (ev: Ev, c: EventChange | null, said: string): Promise<boolean> => {
-    busy.current++
-    setState(s => s && { ...s, calendar: { ...s.calendar, events: s.calendar.events.flatMap(e => (e.id !== ev.id ? [e] : c ? [{ ...e, ...c, ...(c.start && { start: new Date(c.start).toISOString(), end: c.allDay ? new Date(`${plus(c.end!.slice(0, 10), 1)}T00:00`).toISOString() : new Date(c.end!).toISOString() }) } as typeof e] : [])) } })
+    let ok = false
+    show(s => ({ ...s, calendar: { ...s.calendar, events: s.calendar.events.flatMap(e => (e.id !== ev.id ? [e] : c ? [{ ...e, ...c, ...(c.start && { start: new Date(c.start).toISOString(), end: c.allDay ? new Date(`${plus(c.end!.slice(0, 10), 1)}T00:00`).toISOString() : new Date(c.end!).toISOString() }) } as typeof e] : [])) } }))
     try {
       const r = await api<{ event?: string }>('/api/event', c ? { do: 'update', id: ev.id, ...c } : { do: 'delete', id: ev.id }), was = { title: ev.title, place: ev.place, ...eventTimes(ev) }
       const undo = c ? { do: 'update', id: r.event, ...was } : { do: 'create', calendar: ev.home, free: !ev.busy, ...was }
-      toast(said, { id: 'said', action: ev.guests ? undefined : { label: 'Undo', onClick: () => api('/api/event', undo).then(load, e => toast.error(e.message)) } })
+      ok = true
+      tell(said, { action: ev.guests ? undefined : { label: 'Undo', onClick: () => api('/api/event', undo).then(load, e => toast.error(e.message)) } })
       return true
-    } catch (e) { toast.error((e as Error).message); return false } finally { busy.current--; load() }
-  }, [load])
+    } catch (e) { toast.error((e as Error).message); return false } finally { settle(ok) }
+  }, [load, show, settle])
   /** Answers an invitation. The organizer sees it. */
   const reply = useCallback(async (ev: Ev, answer: Reply) => {
     const say = async (a: Reply, back?: Reply) => {
-      busy.current++
-      setState(s => s && { ...s, calendar: { ...s.calendar, events: s.calendar.events.map(e => (e.id === ev.id ? { ...e, reply: a, declined: a === 'no' } : e)) } })
+      let ok = false
+      show(s => ({ ...s, calendar: { ...s.calendar, events: s.calendar.events.map(e => (e.id === ev.id ? { ...e, reply: a, declined: a === 'no' } : e)) } }))
       try {
         await api('/api/event', { do: 'reply', id: ev.id, reply: a })
-        toast(`You answered ${a} to “${ev.title}”`, { id: 'said', description: undefined, action: back ? { label: 'Undo', onClick: () => say(back) } : undefined })
-      } catch (e) { toast.error((e as Error).message) } finally { busy.current--; load() }
+        ok = true
+        tell(`You answered ${a} to “${ev.title}”`, { action: back ? { label: 'Undo', onClick: () => say(back) } : undefined })
+      } catch (e) { toast.error((e as Error).message) } finally { settle(ok) }
     }
     await say(answer, ev.reply && ev.reply !== 'none' ? ev.reply : undefined)
-  }, [load])
+  }, [show, settle])
   /** Drops an event on another day or time. One with guests is shown first, because Google tells them. */
   const moveEvent = useCallback((ev: Ev, day: string, minute?: number) => {
-    const length = +ev.end - +ev.start, from = new Date(`${day}T00:00`)
-    if (minute !== undefined) from.setHours(0, minute); else from.setHours(ev.start.getHours(), ev.start.getMinutes())
-    const c = eventTimes({ ...ev, start: from, end: new Date(+from + length) })
+    const c = movedTo(ev, day, minute)
     if (c.start === eventTimes(ev).start) return
     if (ev.guests) setEditing({ event: ev, change: c })
     else changeEvent(ev, c, `Moved “${ev.title}” in your calendar`)
   }, [changeEvent])
 
+  const events = useMemo(() => (state ? readEvents(state) : []), [state?.calendar, state?.settings, state?.names, state?.colors, state?.tabs])
   const derived = useMemo(() => {
     if (!state) return null
-    const events = readEvents(state), cache = new Map<string, DayInfo>(), hints = suggest(state.items, events, state.settings, today, now)
+    const cache = new Map<string, DayInfo>(), hints = suggest(state.items, events, state.settings, today, now)
     return { events, hints, info: (d: string) => { if (!cache.has(d)) cache.set(d, dayInfo(d, state.items, events, state.settings, d === today ? now : undefined, hints)); return cache.get(d)! } }
-  }, [state, today, now])
+  }, [state, events, today, now])
 
   /** When it ended and how long it took. The end is the click on Done until he says otherwise. */
   const correct = useCallback((i: Item, was: Round, id = i.id): ReactNode => {
@@ -195,10 +222,11 @@ function usePlannerState() {
   /** Done means it ended just now. The time goes into its note. */
   const finish = useCallback((i: Item) => {
     const d = new Date(), at = { done: iso(d), ended: fromMin(d.getHours() * 60 + d.getMinutes()) }
-    return change([{ op: 'finish', id: i.id, ...at }], i.repeat ? `Done. “${shortName(i)}” moved to its next day` : `Finished “${shortName(i)}”`, id => correct(i, { ...at, took: i.took ?? i.minutes ?? 30 }, id))
+    // a repeating plan says which day he finished, so a page that's behind can't finish two rounds
+    return change([{ op: 'finish', id: i.id, ...at, ...(i.repeat && { was: { day: i.day } }) }], i.repeat ? `Done. “${shortName(i)}” moved to its next day` : `Finished “${shortName(i)}”`, id => correct(i, { ...at, took: i.took ?? i.minutes ?? 30 }, id))
   }, [change, correct])
   /** Asks again about an earlier round of a repeating plan. */
-  const fixRound = useCallback((i: Item, r: Round) => { toast(`“${shortName(i)}” took ${short(r.took)}`, { id: 'said', duration: 15000, description: correct(i, r), action: undefined }) }, [correct])
+  const fixRound = useCallback((i: Item, r: Round) => { tell(`“${shortName(i)}” took ${short(r.took)}`, { duration: 15000, description: correct(i, r) }) }, [correct])
   const move = useCallback((i: Item, to: string, time?: string) => {
     const changes: Record<string, unknown> = {}
     if (to !== i.day) changes.day = to
@@ -209,7 +237,7 @@ function usePlannerState() {
     if (accepted !== i.accepted) changes.accepted = accepted
     if (!Object.keys(changes).length) return
     const when = to ? dayLabel(to, iso(new Date())) : ''
-    change([{ op: 'update', id: i.id, changes }], when ? `Moved “${shortName(i)}” to ${/^(Today|Tomorrow|Yesterday|This week)$/.test(when) ? when.toLowerCase() : when}${isDate(to) && !(time ?? i.time) && to > plus(today, AHEAD) ? '. It waits on the left until it’s three days away' : ''}` : `“${shortName(i)}” has no day now`)
+    change([{ op: 'update', id: i.id, changes }], when ? `Moved “${shortName(i)}” to ${/^(Today|Tomorrow|Yesterday|This week)$/.test(when) ? when.toLowerCase() : when}${waits({ day: to, time: time ?? i.time }, today)}` : `“${shortName(i)}” has no day now`)
   }, [change, today])
   /** Takes a task off the calendar, or out of another list, and puts it in one of the three lists. */
   const shelve = useCallback((i: Item, to: List) => {
@@ -221,32 +249,31 @@ function usePlannerState() {
   const keep = useCallback((hs: Hint[]) => {
     const once = hs.filter((h, n) => hs.findIndex(x => x.item.id === h.item.id) === n), [h] = once
     if (!h) return
-    change(once.map(h => ({ op: 'update', id: h.item.id, changes: { time: fromMin(h.from), accepted: 'yes', ...(!h.again && h.day !== h.item.day && { day: h.day }) } })), once.length > 1 ? `Added ${once.length} tasks to your calendar` : `“${shortName(h.item)}” is on your calendar at ${clock(fromMin(h.from))}`)
+    change(once.map(h => ({ op: 'update', id: h.item.id, changes: { time: fromMin(h.from), accepted: 'yes', ...(!h.again && h.day !== h.item.day && { day: h.day }) }, was: { status: h.item.status, day: h.item.day, time: h.item.time } })), once.length > 1 ? `Added ${once.length} tasks to your calendar` : `“${shortName(h.item)}” is on your calendar at ${clock(fromMin(h.from))}`)
   }, [change])
   /** Puts a card between two others on a board, changing its status if the column is new. */
   const place = useCallback((i: Item, to: Column, before?: string, after?: string) => {
     const s = state!, moved = columnOf(i) !== to
     if (to !== 'Done') {
       const ids = placeBetween(cardsIn(s.items, to, s.order).map(x => x.id), i.id, before, after)
-      busy.current++
-      setState(o => o && { ...o, order: { ...o.order, [to]: ids } })
-      api('/api/order', { column: to, ids }).catch(e => toast.error((e as Error).message)).finally(() => { busy.current--; if (!moved) load() })
+      show(o => ({ ...o, order: { ...o.order, [to]: ids } }))
+      api('/api/order', { column: to, ids }).then(() => settle(true), e => { toast.error((e as Error).message); settle(false) })
     }
     if (!moved) return
     if (to === 'Done') finish(i)
     else change([{ op: 'update', id: i.id, changes: { status: statusFor(i, to) } }], `Moved “${shortName(i)}” to ${to}`)
-  }, [state, change, finish, load])
+  }, [state, change, finish, show, settle])
   /** Puts back what the planner moved this morning. */
-  const undoMoves = useCallback(async (token: string) => { try { await api('/api/undo', { token }); toast('Put everything back where it was', { id: 'said', action: undefined, description: undefined }) } catch (e) { toast.error((e as Error).message) } finally { load() } }, [load])
+  const undoMoves = useCallback(async (token: string) => { try { await api('/api/undo', { token }); tell('Put everything back where it was') } catch (e) { toast.error((e as Error).message) } finally { load() } }, [load])
   /** His answer to “Did you do this?”. */
-  const answer = useCallback(async (id: string, yes: boolean) => { try { await api('/api/notice', { id, yes }); if (yes) toast('Checked it off', { id: 'said', action: undefined, description: undefined }) } catch (e) { toast.error((e as Error).message) } finally { load() } }, [load])
+  const answer = useCallback(async (id: string, yes: boolean) => { try { await api('/api/notice', { id, yes }); if (yes) tell('Checked it off') } catch (e) { toast.error((e as Error).message) } finally { load() } }, [load])
   const openFile = useCallback(async (id: string, link: string) => { try { await api('/api/open', { id, link }) } catch (e) { toast.error((e as Error).message) } }, [])
   const saveSettings = useCallback(async (b: unknown) => { try { await api('/api/settings', b); await load() } catch (e) { toast.error((e as Error).message) } }, [load])
   const voice = useCallback(<T,>(b: Record<string, unknown>) => api<T>('/api/voice', b), [])
   const sort = useCallback((text: string) => api<{ by: 'model' | 'rules'; items: { words: string; area: string; minutes: number }[] }>('/api/sort', { text }), [])
 
   if (!state || !derived) return { ready: false as const, lost, load }
-  return { ready: true as const, lost, load, state, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, span, setSpan, step, today, now, editing, edit: setEditing, writing, setWriting, spoken, setSpoken, voice, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, fixRound, move, shelve, keep, answer, undoMoves, hints: derived.hints, send, sendAll, picked, setPicked, pick, tap, menu, openMenu, menuFor, reply, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
+  return { ready: true as const, lost, load, state, justNow: (i: Item) => Date.now() - (touched.get(i.id) ?? 0) < IN_SIGHT, events: derived.events, info: derived.info, view, go, mode: modes[view], setMode, tab: tabs[view], setTab, school, place, day, setDay, span, setSpan, step, today, now, editing, edit: setEditing, writing, setWriting, spoken, setSpoken, voice, here: openTab(view, tabs[view], state), openFile, changeEvent, moveEvent, change, finish, fixRound, move, shelve, keep, answer, undoMoves, hints: derived.hints, send, sendAll, picked, setPicked, pick, tap, menu, openMenu, menuFor, reply, saveSettings, sort, items: state.items, live: state.items.filter(i => i.status !== 'Done'), late: state.items.filter(i => late(i, today)) }
 }
 export type Planner = Extract<ReturnType<typeof usePlannerState>, { ready: true }>
 const Ctx = createContext<Planner | null>(null)

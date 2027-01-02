@@ -1,8 +1,9 @@
 /** The planner's own rules, for the iPhone app and its widgets. Built into iPhone/Both/rules.js by `npm run phone`, so the phone suggests the same times as the Mac. */
 import { format } from 'date-fns'
-import { AHEAD, allDayEvents, dayInfo, hoursFor, isOver, inOrder, late, listOf, planned, readEvents, suggest, type DayInfo } from '../lib/busy'
+import { AHEAD, allDayEvents, dayInfo, hoursFor, isOver, inOrder, late, readEvents, suggest, waiting, type DayInfo, type List } from '../lib/busy'
 import { hueOf } from '../lib/color'
-import { at, clock, dayLabel, dueLabel, fromMin, gap, isDate, iso, plus, short } from '../lib/dates'
+import { at, clock, dayLabel, dueLabel, fromMin, gap, isDate, iso, plus, range, short } from '../lib/dates'
+import { finished, updated } from '../lib/change'
 import { shortName, under, type Item, type State } from '../lib/types'
 
 export interface Row {
@@ -28,6 +29,8 @@ export interface Row {
   range: string
   /** An event that leaves the time open. */
   quiet: boolean
+  /** What's left after midnight of a task that began the evening before. */
+  tail?: boolean
 }
 export interface Day { day: string; name: string; date: string; short: string; number: string; allDay: { title: string; color: string }[]; rows: Row[]
   /** Finished tasks that still have their place on the calendar. */
@@ -38,7 +41,7 @@ export interface Day { day: string; name: string; date: string; short: string; n
   meets: number; plans: number; over: boolean; room: string
   suggested: number; events: number; tasks: number; free: string }
 export interface Plan { at: number; today: string; date: string; days: Day[]; /** The hours to draw, in minutes. */ hours: [number, number]; soon: Row[]; later: Row[]; tentative: Row[]; due: Row[]; done: Row[] }
-export interface Alert { id: string; at: number; title: string; body: string; kind: 'start' | 'repeat' | 'due' | 'brief'; item: string; day: string }
+export interface Alert { id: string; at: number; title: string; body: string; kind: 'start' | 'repeat' | 'due' | 'new' | 'brief'; item: string; day: string }
 export interface Prefs { starts: boolean; lead: number; suggested: boolean; brief: boolean; briefAt: string; due: boolean; dueAt: string }
 export type PhoneOp = { op: 'create' | 'update' | 'finish' | 'delete'; id?: string; fields?: Record<string, unknown>; changes?: Record<string, unknown>; was?: Record<string, unknown> }
 
@@ -46,37 +49,30 @@ export const NEW = 'new/'
 const GREY = '#8a8f98', LONGEST = 7
 const hm = (m: number) => `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, '0')}`
 const room = (i: DayInfo) => (i.over > 0 ? `${hm(i.over)} over` : i.open < 15 ? 'Full' : `${hm(i.open)} free`)
-const range = (a: number, b: number) => `${clock(fromMin(a)).replace(a < 720 === b < 720 ? / [AP]M$/ : /$^/, '')} to ${clock(fromMin(b % 1440))}`
 const secs = (day: string, min: number) => { const d = at(day); return Math.round(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, min).getTime() / 1000) }
 
-/** Shows a change at once, before the Mac has it. */
-export function apply(s: State, waiting: { key: string; ops: PhoneOp[] }[], today = iso(new Date())): State {
-  if (!waiting.length) return s
+/** Changes made on this phone that the Mac hasn't confirmed yet. `at` is when, in seconds. */
+export type Waiting = { key: string; ops: PhoneOp[]; at?: number }[]
+/** Shows a change at once, before the Mac has it. The Mac's copy names the ones it already took, so those don't count twice. */
+export function apply(s: State & { got?: string[] }, waiting: Waiting, now = new Date()): State {
+  const today = iso(now), left = waiting.filter(w => !s.got?.includes(w.key))
+  if (!left.length) return s
   let items = s.items
-  for (const { key, ops } of waiting) ops.forEach((o, n) => {
-    if (o.op === 'create') return void (items = [...items, { ...BLANK, ...(o.fields as Partial<Item>), id: `${NEW}${key}-${n}` }])
-    items = items.flatMap(i => {
-      if (i.id !== o.id) return [i]
-      if (o.op === 'delete') return []
-      if (o.op === 'update') return [{ ...i, ...(o.changes as Partial<Item>), ...(o.changes?.status === 'Done' && { done: today }) }]
-      if (i.kind === 'open' || !i.repeat) return [{ ...i, status: 'Done', done: today }]
-      const start = isDate(i.day) ? i.day : today; let next = step(start, i.repeat, at(start).getDate())
-      while (next <= today) next = step(next, i.repeat, at(start).getDate())
-      return [{ ...i, day: next, ...(i.due && { due: plus(i.due, gap(start, next)) }) }]
+  for (const { key, ops, at: pressed } of left) {
+    const then = pressed ? new Date(Math.min(pressed * 1000, +now)) : now, done = iso(then), ended = format(then, 'HH:mm')
+    ops.forEach((o, n) => {
+      if (o.op === 'create') return void (items = [...items, updated({ ...BLANK, id: `${NEW}${key}-${n}` }, { status: 'To do', ...(o.fields as Partial<Item>) }, today)])
+      items = items.flatMap(i => {
+        if (i.id !== o.id) return [i]
+        if (o.op === 'delete') return []
+        if (o.op === 'update') return [updated(i, { ...(o.changes?.status === 'Done' && { done }), ...(o.changes as Partial<Item>) }, today)]
+        return [i.repeat && o.was && 'day' in o.was && o.was.day !== i.day ? i : finished(i, { done, ended }, today)] // a round that was over already isn't finished twice
+      })
     })
-  })
+  }
   return { ...s, items }
 }
 const BLANK: Item = { id: '', kind: 'plan', title: '', status: 'To do', area: 'Personal', project: '', day: '', time: '', minutes: null, size: '', due: '', repeat: '', next: '', chat: '', notes: '', path: '', done: '', source: '', took: null, tookGuess: false, guessed: false, accepted: '', tab: '' }
-/** The next day of a repeating task, the way server.py works it out. */
-function step(d: string, repeat: Item['repeat'], monthday: number): string {
-  if (repeat === 'Daily') return plus(d, 1)
-  if (repeat === 'Every 3 days') return plus(d, 3)
-  if (repeat === 'Weekly') return plus(d, 7)
-  if (repeat === 'Weekdays') { do d = plus(d, 1); while ([0, 6].includes(at(d).getDay())); return d }
-  const first = new Date(at(d).getFullYear(), at(d).getMonth() + 1, 1), last = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()
-  return iso(new Date(first.getFullYear(), first.getMonth(), Math.min(monthday, last)))
-}
 
 export function reader(s: State) {
   const events = readEvents(s), color = (hue: string) => { const c = s.colors[hue]?.color; return c && /^#[0-9a-f]{6}$/i.test(c) ? c : GREY }
@@ -94,7 +90,7 @@ export function reader(s: State) {
     const days = Array.from({ length: Math.min(count, LONGEST) }, (_, n): Day => {
       const day = plus(today, n), d = look(day)
       const blocks = d.blocks.filter(b => !b.ev?.declined).map((b): Row => {
-        const x = { key: `${b.id}|${day}`, from: secs(day, b.from), to: secs(day, b.to), clock: clock(fromMin(b.from)), span: short(b.to - b.from), again: !!b.again, lane: b.lane, lanes: b.lanes, range: range(b.from, b.to), quiet: !!b.ev && !b.ev.busy }
+        const end = b.end ?? b.to, x = { key: `${b.id}|${day}${b.tail ? '|tail' : ''}`, from: secs(day, b.from), to: secs(day, end), clock: clock(fromMin(b.from)), span: short(end - b.from), again: !!b.again, lane: b.lane, lanes: b.lanes, range: range(b.from, end), quiet: !!b.ev && !b.ev.busy, ...(b.tail && { tail: true }) }
         if (b.item) return row(b.item, today, { ...x, kind: isOver(b) ? 'done' : b.kind === 'plan' ? 'plan' : 'hint', day, dayName: dayLabel(day, today), time: fromMin(b.from) })
         return { ...x, id: '', kind: 'event', title: b.title, under: '', group: b.hue, color: color(b.hue), day, dayName: dayLabel(day, today), time: fromMin(b.from), due: '', dueName: '', late: false, minutes: b.to - b.from, repeats: '', accepted: true, status: '', open: false, notes: '', place: b.ev!.place ?? '', wasDay: '', wasTime: '', waiting: false }
       })
@@ -106,10 +102,10 @@ export function reader(s: State) {
         done: blocks.filter(r => r.kind === 'done'), meets: d.meets / total, plans: (d.used - d.meets) / total, over: d.over > 0, room: room(d),
         // the same rule as the day heads on the Mac: only when nothing on the calendar comes before it
         dues: s.items.filter(i => i.status !== 'Done' && i.due === day && i.status !== 'Tentative' && i.day !== day && !(i.time && i.day < day) && ![...hints.on].some(([x, hs]) => x <= day && hs.some(h => h.item.id === i.id))).map(i => row(i, today, { key: `due|${i.id}` })),
-        suggested: timed.filter(r => r.kind === 'hint').length, events: timed.filter(r => r.kind === 'event').length, tasks: loose.length + timed.filter(r => r.id).length, free: short(Math.max(0, d.open)),
+        suggested: timed.filter(r => r.kind === 'hint').length, events: timed.filter(r => r.kind === 'event').length, tasks: loose.length + timed.filter(r => r.id && !r.tail).length, free: short(Math.max(0, d.open)),
       }
     })
-    const open = s.items.filter(i => i.status !== 'Done'), waiting = open.filter(i => !planned(i, today, hints)), list = (l: string) => inOrder(waiting.filter(i => listOf(i, today) === l)).map(i => row(i, today))
+    const open = s.items.filter(i => i.status !== 'Done'), left = waiting(s.items, today, hints), list = (l: List) => left[l].map(i => row(i, today))
     return {
       at: Math.round(+now / 1000), today, date: format(now, 'EEEE, MMM d'), days, hours: hoursFor(days.map(d => look(d.day)), s.settings), soon: list('To do soon'), later: list('To do later'), tentative: list('Tentative'),
       due: open.filter(i => isDate(i.due) && i.status !== 'Tentative' && gap(today, i.due) <= 14).sort((a, b) => a.due.localeCompare(b.due) || (b.matters ?? 3) - (a.matters ?? 3)).map(i => row(i, today)),
@@ -128,20 +124,20 @@ export function alerts(p: Plan, prefs: Prefs, now: Date): Alert[] {
   const minutes = (t: string) => +t.slice(0, 2) * 60 + +t.slice(3)
   p.days.forEach((d, n) => {
     if (prefs.starts) for (const r of d.rows) {
-      if (!(r.kind === 'plan' || (prefs.suggested && r.kind === 'hint')) || r.waiting) continue
+      if (!(r.kind === 'plan' || (prefs.suggested && r.kind === 'hint')) || r.tail) continue
       const until = clock(new Date(r.to * 1000)), lead = prefs.lead > 0 ? `In ${prefs.lead} min, ` : ''
-      out.push({ id: `start|${r.key}`, at: r.from - prefs.lead * 60, title: r.title, body: `${lead}${r.clock} to ${until}${r.group && r.group !== r.title ? ` · ${r.group}` : ''}${r.kind === 'hint' ? ' · Suggested' : ''}${r.dueName ? `\n${r.dueName}` : ''}`, kind: r.repeats ? 'repeat' : 'start', item: r.id, day: d.day })
+      out.push({ id: `start|${r.key}`, at: r.from - prefs.lead * 60, title: r.title, body: `${lead}${r.clock} to ${until}${r.group && r.group !== r.title ? ` · ${r.group}` : ''}${r.kind === 'hint' ? ' · Suggested' : ''}${r.dueName ? `\n${r.dueName}` : ''}`, kind: r.waiting ? 'new' : r.repeats ? 'repeat' : 'start', item: r.id, day: d.day }) // 'new' has no buttons, because the Mac gives it its real name
     }
     if (prefs.brief) {
-      const first = d.rows.find(r => r.from), due = p.due.filter(r => r.due === d.day).map(r => r.title), say: string[] = []
+      const first = d.rows.find(r => r.from && !r.tail), due = p.due.filter(r => r.due === d.day).map(r => r.title), say: string[] = []
       if (first) say.push(`First: ${first.title} at ${first.clock}.`)
       if (due.length) say.push(`Due today: ${listed(due)}.`)
       if (d.allDay.length) say.push(`${listed(d.allDay.map(e => e.title))}.`)
       const counts = [d.tasks && some(d.tasks, 'task'), d.events && some(d.events, 'event')].filter(Boolean).join(' and ')
       if (counts || due.length) out.push({ id: `brief|${d.day}`, at: secs(d.day, minutes(prefs.briefAt)), title: counts ? `Today: ${counts}` : 'Due today', body: counts ? say.join(' ') || `${d.free} free.` : `${listed(due)}.`, kind: 'brief', item: '', day: d.day })
     }
-    const next = plus(d.day, 1), due = prefs.due ? p.due.filter(r => r.due === next && !r.waiting) : []
-    if (due.length) out.push({ id: `due|${next}`, at: secs(d.day, minutes(prefs.dueAt)), title: due.length === 1 ? 'Due tomorrow' : `${due.length} things due tomorrow`, body: listed(due.map(r => r.title)), kind: due.length === 1 ? 'due' : 'brief', item: due.length === 1 ? due[0].id : '', day: n ? d.day : p.today })
+    const next = plus(d.day, 1), due = prefs.due ? p.due.filter(r => r.due === next) : []
+    if (due.length) out.push({ id: `due|${next}`, at: secs(d.day, minutes(prefs.dueAt)), title: due.length === 1 ? 'Due tomorrow' : `${due.length} things due tomorrow`, body: listed(due.map(r => r.title)), kind: due.length > 1 ? 'brief' : due[0].waiting ? 'new' : 'due', item: due.length === 1 ? due[0].id : '', day: n ? d.day : p.today })
   })
   return out.filter(a => a.at > soon).sort((a, b) => a.at - b.at).slice(0, 60)
 }

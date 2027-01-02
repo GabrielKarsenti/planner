@@ -16,14 +16,14 @@ mx.set_cache_limit(256 * 1024**2)
 
 RULES = """You turn what a college student says out loud about his week into plans for his planner.
 First write "changed": every time he corrects himself or drops something, what counts in the end, such as "gym is at 6, not 5". Write "none" if he never does.
-Then write "plans", one for each thing he wants to do, in the order he said them. Follow "changed". Never add a plan he didn't say. Leave out small talk, things he already finished and things he dropped.
-- "said": the words of his that the plan comes from, copied.
-- "title": short and plain, starting with a verb, without the day or time. Fix words the microphone misheard when a name in the list makes it clear.
+Then write "plans", one for each thing he wants to do, in the order he said them. Follow "changed". Never add a plan he didn't say. Something he should do "at some point" is a plan too. Two things joined by "and" are two plans: "clean my room and do laundry", or "finish the slides tonight and send them tomorrow". Leave out small talk, things he already finished and things he dropped.
+- "said": the words of his that the plan comes from, copied, with any day, hour or deadline he gave it.
+- "title": short and plain, in his own words, without the day or time. Never add a name, place or detail he didn't say. Fix words the microphone misheard when a name in the list makes it clear.
 - "place": the class, project or area it belongs to. Use the named class or project when there is one.
 - "day": the day he wants to do it, as he said it. Empty if he named none for this plan, even when the plan before it had one.
 - "time": the start time in 24 hours like 15:30, only if he said an hour. "In the morning" is not an hour. A workout or dinner "at 6" is 18:00. Otherwise empty.
 - "part": morning, afternoon or evening if he said so, otherwise any.
-- "minutes": how long he said, or a sensible guess.
+- "minutes": how long he said, or a sensible guess, such as 90 for a problem set and 5 for an email.
 - "due": the day it has to be finished, only for a deadline. "by Friday" and "due Friday" are deadlines, so then "day" stays empty unless he also named a day to do it.
 - "repeat": only if he said it happens again and again."""
 
@@ -42,7 +42,7 @@ def answer(ask):
     days = [""] + ask["days"]
     fields = {"said": text(200), "title": text(90), "place": one(ask["places"]),
               "day": one(days), "time": {"type": "string", "pattern": "^(([01][0-9]|2[0-3]):[0-5][05])?$"}, "part": one(["any", "morning", "afternoon", "evening"]),
-              "minutes": {"type": "integer", "minimum": 5, "maximum": 480}, "due": one(days), "repeat": one(["", "Daily", "Weekdays", "Weekly", "Monthly"])}
+              "minutes": {"type": "integer", "minimum": 5, "maximum": 480}, "due": one(days), "repeat": one(["", "Daily", "Every 3 days", "Weekdays", "Weekly", "Monthly"])}
     form = {"type": "object", "additionalProperties": False, "required": ["changed", "plans"], "properties": {"changed": text(400), "plans": {"type": "array", "maxItems": 25, "items": {
         "type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}}}}
     about = "\n".join(["Places: " + "; ".join(ask["places"]), "", "Tasks he already has, to get the names right:", *("- " + t for t in ask["tasks"]), "", "What he said:", ask["text"]])

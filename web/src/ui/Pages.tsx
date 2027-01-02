@@ -1,6 +1,7 @@
 import { ChevronRight, Search } from 'lucide-react'
 import { useState } from 'react'
-import type { Area, Item, Tab } from '../lib/types'
+import { pageTabs } from '../lib/home'
+import type { Item, Tab } from '../lib/types'
 import { GROUP, usePlanner, type View } from '../store'
 import { Board } from './Board'
 import { WeekCalendar } from './Calendar'
@@ -13,21 +14,20 @@ export function WeekPage() {
 }
 
 const PAGES = {
-  assignments: { all: 'All classes', find: 'Find an assignment', area: 'Classes' },
-  software: { all: 'All software', find: 'Find a card', area: 'Projects' },
-  engineering: { all: 'All engineering', find: 'Find a card', area: 'Projects' },
-  professional: { all: 'All professional', find: 'Find a card', area: undefined },
-  tutoring: { all: 'All tutoring', find: 'Find a card', area: 'Tutoring' },
-  new: { all: 'All new projects', find: 'Find a card', area: 'Projects' },
-  lifestyle: { all: 'All lifestyle', find: 'Find a card', area: 'Lifestyle' },
-  other: { all: 'All other', find: 'Find a card', area: undefined },
-} satisfies Record<Exclude<View, 'week'>, { all: string; find: string; area?: Area }>
+  assignments: { all: 'All classes', find: 'Find an assignment' },
+  software: { all: 'All software', find: 'Find a card' },
+  engineering: { all: 'All engineering', find: 'Find a card' },
+  professional: { all: 'All professional', find: 'Find a card' },
+  tutoring: { all: 'All tutoring', find: 'Find a card' },
+  new: { all: 'All new projects', find: 'Find a card' },
+  lifestyle: { all: 'All lifestyle', find: 'Find a card' },
+  other: { all: 'All other', find: 'Find a card' },
+} satisfies Record<Exclude<View, 'week'>, { all: string; find: string }>
 
 /** A page of boards: one for each class, project or other section. */
 export function BoardsPage() {
   const p = usePlanner(), view = p.view as Exclude<View, 'week'>, page = PAGES[view], group = GROUP[view], school = group === 'school', [find, setFind] = useState(''), words = find.trim().toLowerCase()
-  const { courses } = p.state.names, classes = [...new Set([...courses, ...p.items.filter(i => i.area === 'Classes' && i.project !== 'School').map(i => i.project).filter(Boolean)])].sort()
-  const tabs: Tab[] = school ? classes.map(c => ({ name: c, group: 'school', area: 'Classes', project: c })) : p.state.tabs.filter(t => t.group === group), names = new Set(tabs.map(t => t.name))
+  const tabs = pageTabs(group, p.state, p.items), names = new Set(tabs.map(t => t.name))
   const home = (i: Item) => (school ? i.project : i.tab)
   const items = p.items.filter(i => (school ? i.area === 'Classes' : names.has(i.tab)))
   const past = school ? p.state.names.past ?? [] : [], alone = !school && tabs.length < 2, [folded, setFolded] = useState(() => localStorage['fold Past classes'] !== 'open')
@@ -47,8 +47,8 @@ export function BoardsPage() {
         {over.length > 0 && <><button className="past" aria-expanded={!shut} onClick={() => { if (!folded && over.includes(tab!)) pick(''); localStorage['fold Past classes'] = shut ? 'open' : 'shut'; setFolded(!shut) }}><ChevronRight size={14} /><span>Past classes</span></button>{!shut && <div className="inside">{over.map(button)}</div>}</>}
       </nav>}
       {p.mode === 'board'
-        ? <Board key={tab?.name ?? ''} items={shown} tab={tab} area={school ? 'Classes' : undefined} label={i => (tab ? ([tab.name, tab.project, tab.area].includes(i.project) ? '' : i.project) : home(i))} />
-        : <div className="desk">{school ? <Assignments items={shown} project={tab?.name ?? ''} /> : <ProjectTasks items={shown} tab={tab} area={page.area} />}<WeekCalendar /></div>}
+        ? <Board key={tab?.name ?? ''} items={shown} tab={tab} area={school ? 'Classes' : undefined} among={school || tab ? undefined : tabs} label={i => (tab ? ([tab.name, tab.project, tab.area].includes(i.project) ? '' : i.project) : home(i))} />
+        : <div className="desk">{school ? <Assignments items={shown} project={tab?.name ?? ''} /> : <ProjectTasks items={shown} tab={tab} among={tab ? undefined : tabs} />}<WeekCalendar /></div>}
     </div>
   </>
 }

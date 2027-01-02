@@ -3,10 +3,10 @@ import { Check, Plus } from 'lucide-react'
 import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { between, inTime, isOver, lengthOf, type Block, type DayInfo } from '../lib/busy'
 import { hueOf } from '../lib/color'
-import { clock, dayLabel, fromMin } from '../lib/dates'
+import { clock, dayLabel, fromMin, iso, range } from '../lib/dates'
 import { shortName, type Item } from '../lib/types'
 import { keepPlace, pinch, setZoom, shownHours, toSave, useZoom, WHOLE } from '../lib/zoom'
-import { eventTimes, usePlanner } from '../store'
+import { eventTimes, movedTo, usePlanner } from '../store'
 import { CheckOff } from './Row'
 
 /** Where a held task would land: before the row at `index`, starting at `minute`. */
@@ -14,7 +14,6 @@ export const AimContext = createContext<{ day: string; index: number; minute: nu
 /** How tall one hour is drawn, in pixels. Zooming changes it. */
 const HourContext = createContext(64)
 const SHORTEST = 26
-const range = (a: number, b: number) => `${clock(fromMin(a)).replace(a < 720 === b < 720 ? / [AP]M$/ : /$^/, '')} to ${clock(fromMin(b % 1440))}`
 const lasts = (m: number) => (m < 60 ? `${m} min` : `${+(m / 60).toFixed(2)} h`)
 
 /** One to-do list per day, in time order. Longer things are taller. Pinch to make them all larger. */
@@ -66,7 +65,7 @@ function DayList({ day, info }: { day: string; info: DayInfo }) {
   const marks = (n: number) => <>{n === now && <i className="now" title={`It’s ${clock(fromMin(p.now))}`} />}{here?.index === n && <i className="aim" data-p={here.hue}><b>{range(here.minute, here.minute + here.length)}</b></i>}</>
   return (
     <div ref={setNodeRef} data-list={day} className="day-list" data-today={day === p.today || undefined} data-past={day < p.today || undefined} role="list" aria-label={dayLabel(day, p.today)} onClick={e => { if (e.target === e.currentTarget) add() }}>
-      {blocks.map((b, n) => <Fragment key={b.kind + b.id + (b.again ? 'again' : '')}>{marks(n)}<BlockView b={b} day={day} /></Fragment>)}
+      {blocks.map((b, n) => <Fragment key={b.kind + b.id + (b.again ? 'again' : '') + (b.tail ? 'tail' : '')}>{marks(n)}<BlockView b={b} day={day} /></Fragment>)}
       {marks(blocks.length)}
       {info.loose.map(i => <Loose key={i.id} item={i} again={i.day !== day} />)}
       <button className="add-here" aria-label={`Add a task to ${dayLabel(day, p.today)}`} onClick={add}><Plus size={14} />Add</button>
@@ -91,9 +90,9 @@ const fits = (h: number) => ({ height: h, '--lines': Math.max(1, Math.floor((h -
 
 function BlockView({ b, day }: { b: Block; day: string }) {
   const p = usePlanner(), HOUR = useContext(HourContext), item = b.item, [grow, setGrow] = useState<number | null>(null), start = useRef(0), resized = useRef(false), over = isOver(b)
-  const { setNodeRef, listeners, attributes, isDragging } = useDraggable({ id: `block-${b.kind === 'hint' ? 'hint-' : ''}${b.again ? 'again-' : ''}${b.id}`, data: { item, ev: b.ev, block: true, onCalendar: true }, disabled: b.again || (item ? over : !b.ev?.can) })
+  const { setNodeRef, listeners, attributes, isDragging } = useDraggable({ id: `block-${b.kind === 'hint' ? 'hint-' : ''}${b.again || b.tail || b.ev ? `${day}-${b.tail ? 'tail-' : ''}` : ''}${b.id}`, data: { item, ev: b.ev, block: true, onCalendar: true }, disabled: b.again || b.tail || (item ? over : !b.ev?.can) })
   const minutes = grow ?? b.to - b.from, h = Math.max(SHORTEST, (minutes / 60) * HOUR), size = sizeOf(h), loose = b.kind === 'hint'
-  const inside = <><b>{item ? shortName(item) : b.title}</b><span>{size ? clock(fromMin(b.from)) : range(b.from, b.from + minutes)}</span></>
+  const inside = <><b>{item ? shortName(item) : b.title}</b><span>{b.tail ? `until ${clock(fromMin(b.to))}` : size ? clock(fromMin(b.from)) : range(b.from, b.end ?? b.from + minutes)}</span></>
   // the bottom edge changes how long it takes when dragged; a plain click there opens it like the rest of the row
   const handle = (save: (minutes: number) => void, open: (e: { metaKey: boolean }) => void) => <i className="grow" onPointerDown={e => { if (e.button) return; e.stopPropagation(); start.current = e.clientY; e.currentTarget.setPointerCapture(e.pointerId); setGrow(minutes) }}
     onPointerMove={e => grow !== null && setGrow(Math.max(15, Math.round((b.to - b.from + ((e.clientY - start.current) / HOUR) * 60) / 15) * 15))}
@@ -101,15 +100,15 @@ function BlockView({ b, day }: { b: Block; day: string }) {
   const row = {
     ref: setNodeRef, role: 'listitem', 'data-p': b.hue, 'data-size': size, 'data-held': isDragging || undefined, style: fits(h),
     // read while dragging, to know what a task would land between
-    'data-row': item?.id ?? b.ev!.id, 'data-from': b.from, 'data-to': b.to, 'data-loose': loose || undefined, 'data-fixed': over || b.again || undefined,
+    'data-row': item?.id ?? b.ev!.id, 'data-from': b.from, 'data-to': b.to, 'data-loose': loose || undefined, 'data-fixed': over || b.again || b.tail || undefined,
     ...(item ? { onContextMenu: p.menuFor({ item }), 'data-picked': (!b.round && p.picked?.includes(item.id)) || undefined } : { onContextMenu: p.menuFor({ event: b.ev! }), 'data-declined': b.ev!.declined || undefined, 'data-free': !b.ev!.busy || undefined, title: [b.title, range(b.from, b.to), b.ev!.place, b.ev!.calendar].filter(Boolean).join('\n') }),
   }
   if (b.ev?.can) {
-    const ev = b.ev, whole = +ev.end - +ev.start === (b.to - b.from) * 60000
+    const ev = b.ev, whole = iso(ev.start) === day && !b.tail && eventTimes(ev).end === movedTo(ev, day, b.from, b.to - b.from).end // not one that goes on tomorrow
     return (
       <div {...row} className="block event" data-can {...listeners}>
         <button {...attributes} role="button" aria-roledescription="draggable event" onClick={() => p.edit({ event: ev })}>{inside}</button>
-        {whole && handle(m => { const c = eventTimes({ ...ev, end: new Date(+ev.start + m * 60000) }); if (ev.guests) p.edit({ event: ev, change: c }); else p.changeEvent(ev, c, `“${ev.title}” now takes ${lasts(m)}`) }, () => p.edit({ event: ev }))}
+        {whole && handle(m => { const c = movedTo(ev, day, b.from, m); if (ev.guests) p.edit({ event: ev, change: c }); else p.changeEvent(ev, c, `“${ev.title}” now takes ${lasts(m)}`) }, () => p.edit({ event: ev }))}
       </div>
     )
   }
@@ -123,12 +122,13 @@ function BlockView({ b, day }: { b: Block; day: string }) {
       <button className="keep" aria-label={`Accept ${shortName(item)} at ${clock(fromMin(b.from))}`} onClick={() => p.keep([{ item, day, from: b.from, again: !!b.again }])}>Accept</button>
     </div>
   )
-  if (b.again) return <div {...row} className="block plan" data-again title={`${item.title}, again`}><button onClick={e => p.tap(item, e)}>{inside}</button></div>
+  // the rest of a task that began the evening before, which has its check mark there
+  if (b.again || b.tail) return <div {...row} className="block plan" data-again title={b.tail ? `${item.title}, from the evening before` : `${item.title}, again`}><button onClick={e => p.tap(item, e)}>{inside}</button></div>
   return (
     <div {...row} className="block plan" data-done={over || undefined} title={item.title} {...listeners}>
       <CheckOff item={item} />
       <button {...attributes} role="button" aria-roledescription="draggable task" onClick={e => p.tap(item, e)}>{inside}</button>
-      {item.kind === 'plan' && !over && handle(m => p.change([{ op: 'update', id: item.id, changes: { minutes: m } }], `“${item.title}” now takes ${lasts(m)}`), e => p.tap(item, e))}
+      {item.kind === 'plan' && !over && !b.end && handle(m => p.change([{ op: 'update', id: item.id, changes: { minutes: m } }], `“${item.title}” now takes ${lasts(m)}`), e => p.tap(item, e))}
     </div>
   )
 }

@@ -52,6 +52,8 @@ class Voice:
         self.bad, self.talk, self.done, self.now, self.used, self.busy = bad, None, [], "", time.time(), 0
         threading.Thread(target=self.rest, daemon=True).start()
 
+    def ready(self): return all(p.exists() for p in self.need)
+
     def rest(self):
         while True:
             time.sleep(20)
@@ -78,8 +80,7 @@ class Voice:
             if self.brain.start(): self.brain.get(120)
 
     def begin(self, b):
-        gone = next((p for p in self.need if not p.exists()), None)
-        if gone: raise self.bad("Talking to the planner uses the models of Speaky and Swoop, and one of them isn't on this Mac.")
+        if not self.ready(): raise self.bad("Talking to the planner uses the models of Speaky and Swoop, and one of them isn't on this Mac.")
         def warm():  # it loads while he talks
             try: self.ready_brain()
             except (OSError, ValueError, Empty): self.brain.stop()

@@ -186,10 +186,20 @@ function once(plans: Said[], changed: string): Said[] {
   return out
 }
 
+const SKIP = new RegExp(`[\\s,.;]*(?:\\b(?:but|and|oh|wait|no|actually|never ?mind|sorry)\\b[\\s,.]*)*\\b(?:skip|drop|cancel|scratch|forget|take off|not(?: on)?)\\s+(?:on\\s+)?(${WEEK.join('|')}|today|tomorrow)\\b(?!['’]s)`, 'gi')
+/** “Gym on Monday and Tuesday. Actually skip Tuesday.” Takes the last part out, and says which days don't count. Only for a day he had already named. */
+function skipped(text: string, ref: Date): { text: string; off: string[] } {
+  const off: string[] = []
+  const kept = text.replace(SKIP, (all, day: string, at: number) => new RegExp(`\\b${day}\\b`, 'i').test(text.slice(0, at)) ? (off.push(...daysIn(day, ref)), '') : all)
+  return off.length ? { text: kept, off } : { text, off }
+}
+
 /** What he said as rows to check. Plans without an hour get a free one, around his calendar and each other. */
 export function fromSpeech(plans: Said[], changed: string, items: Item[], names: Names, today: string, now: number, hours: { dayStart: number; dayEnd: number }, info: (day: string) => Pick<DayInfo, 'blocks' | 'open'>, text = ''): Row[] {
   const used = new Set<string>(), mine = new Map<string, Span[]>()
-  const ref = new Date(`${today}T${fromMin(Math.min(now, 1439))}:00`), heard = share(once(plans.filter(s => s.title.trim()), changed), ref), spots = places(text, heard)
+  const ref = new Date(`${today}T${fromMin(Math.min(now, 1439))}:00`), cut = skipped(text, ref)
+  if (cut.off.length) { text = cut.text; plans = plans.map(s => ({ ...s, said: skipped(s.said, ref).text })) }
+  const heard = share(once(plans.filter(s => s.title.trim()), changed), ref), spots = places(text, heard)
   const rows = heard.flatMap((s, n): (Row & { part: string })[] => {
     const item = known(s, items.filter(i => !used.has(i.id)))
     if (item) used.add(item.id)
@@ -198,7 +208,8 @@ export function fromSpeech(plans: Said[], changed: string, items: Item[], names:
     const place = found.area ? { area: found.area, project: found.project } : area ? { area, project: '' }
       : names.courses.includes(s.place) ? { area: 'Classes' as Area, project: s.place } : names.lifestyle?.includes(s.place) ? { area: 'Lifestyle' as Area, project: s.place } : { area: 'Projects' as Area, project: s.place }
     if (item) return [{ ...fromItem(item), fresh: { title: s.title.trim(), ...place, repeat, notes }, day: day || item.day, time: time || (day && day !== item.day ? '' : item.time), due: due || item.due, minutes: minutes ?? item.minutes ?? s.minutes, part }]
-    return [day, ...also].map(day => ({ title: s.title.trim(), ...place, day, time, minutes: minutes ?? s.minutes, due, repeat, notes, picked: false, part }))
+    const all = [...new Set([day, ...also])], days = all.filter(d => !cut.off.includes(d))
+    return (days.length ? days : all).map(day => ({ title: s.title.trim(), ...place, day, time, minutes: minutes ?? s.minutes, due, repeat, notes, picked: false, part }))
   })
   const take = (r: Row) => { if (isDate(r.day) && r.time) mine.set(r.day, [...(mine.get(r.day) ?? []), { from: toMin(r.time), to: toMin(r.time) + (r.minutes ?? 30) }]) }
   rows.forEach(take)

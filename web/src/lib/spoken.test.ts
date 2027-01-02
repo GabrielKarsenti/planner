@@ -82,3 +82,10 @@ test('a deadline he corrects stays a deadline, and nothing is planned after one'
   const [card] = run([say({ said: 'I need to pay my credit card before the 5th', title: 'Pay credit card', day: 'Friday', due: 'Friday' })])
   expect([card.due, card.picked, card.day <= card.due]).toEqual(['2027-01-04', true, true])
 })
+test('a day he takes back is left out, and the others stay', () => {
+  const days = (text: string, more: Partial<Said> = {}) => fromSpeech([say({ said: text, title: 'Gym', ...more })], 'none', [], names, today, 600, { dayStart: 8, dayEnd: 23 }, () => ({ blocks: [], open: 600 }), text).map(r => r.day)
+  expect(days('Gym on Wednesday and Thursday. Actually skip Thursday.', { day: 'Wednesday' })).toEqual(['2026-12-30'])
+  expect(days('Gym on Wednesday and Thursday, no wait, not Wednesday', { day: 'Thursday' })).toEqual(['2026-12-31'])
+  expect(days('I want to skip Thursday and go to the gym on Wednesday', { day: 'Wednesday' })).toContain('2026-12-30')
+  expect(days('Gym on Wednesday and Thursday', { day: 'Wednesday' })).toEqual(['2026-12-30', '2026-12-31'])
+})

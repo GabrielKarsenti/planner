@@ -50,6 +50,19 @@ class Both(Away):
         self.make("A", day=DAY()); self.mac("A", day=DAY(1))
         self.assertIn("changed on the Mac first", self.refused(self.update("A", {"day": DAY()}, day=DAY(2)))); self.assertEqual(self.get("A")["day"], DAY(1))
 
+    def test_changed_again_after_an_undo_the_phone_has_not_seen(self):
+        """The Mac took his change back, but the phone still shows it. What he does next isn't refused because of his own undo."""
+        for again in (False, True):
+            name = f"U{again:d}"; self.make(name, day=DAY(), minutes=30); move = self.update(name, {"day": DAY(), "status": "To do"}, day=DAY(7))
+            self.send(move, key=f"phone-undo-{again:d}"); self.p.undo({"key": f"phone-undo-{again:d}"}); self.assertEqual(self.get(name)["day"], DAY())
+            if again: self.start()  # and the planner started again in between
+            self.send(self.update(name, {"day": DAY(7), "status": "To do"}, day=DAY(2))); self.assertEqual(self.get(name)["day"], DAY(2))
+            self.assertIn("changed on the Mac first", self.refused(self.update(name, {"day": DAY(7)}, day=DAY(3))))  # only for the undo itself
+        self.make("M", day=DAY()); self.send(self.update("M", {"day": DAY()}, day=DAY(7)), key="phone-undo-3"); self.p.undo({"key": "phone-undo-3"}); self.mac("M", day=DAY(1))
+        self.assertIn("changed on the Mac first", self.refused(self.update("M", {"day": DAY(7)}, day=DAY(2)))); self.assertEqual(self.get("M")["day"], DAY(1))
+        self.make("R", day=DAY(), repeat="Daily"); self.send(self.finish("R", was={"day": DAY()}), key="phone-undo-4"); self.p.undo({"key": "phone-undo-4"})
+        self.refused(self.finish("R", was={"day": DAY(1)})); self.assertEqual(self.get("R")["day"], DAY())  # a round he can't have meant isn't finished
+
     def test_different_parts_of_one_task(self):
         self.make("A", day=DAY()); self.mac("A", minutes=45); self.send(self.update("A", {"day": DAY()}, day=DAY(2)))
         self.assertEqual((self.get("A")["day"], self.get("A")["minutes"]), (DAY(2), 45))

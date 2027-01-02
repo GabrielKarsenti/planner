@@ -269,7 +269,7 @@ class Torture(Case):
             with self.subTest(seed=first + n): self.doCleanups(); self.setUp(); self.afternoon(random.Random(first + n))
 
     def afternoon(self, r):
-        want, maybe, n = {}, set(), 0  # what each task should look like in the end, and the ones that were being saved when the app was stopped
+        want, maybe, hidden, n = {}, set(), set(), 0  # what each task should look like in the end, and the ones that were being saved when the app was stopped
         for _ in range(6): n += 1; want[f"T{n}"] = {"status": "To do", "day": DAY(r.randrange(3)), "minutes": 30}; self.make(f"T{n}", day=want[f"T{n}"]["day"], minutes=30)
         self.phone(["refresh"])
         def step(mine):
@@ -300,15 +300,17 @@ class Torture(Case):
                 self.assertEqual(p.returncode, 0, err.decode()[-800:])
                 outs = json.loads(out)
                 for j, o in enumerate(outs):
-                    if o.get("missing") and not set(touched) & maybe:  # fine only when the Mac couldn't undo a delete yet, he was told, and it still goes out: the task has to be back at the end
-                        t = steps[j][1]; self.assertIn(["delete", t], steps[:j], (steps, outs)); self.assertTrue(any("stays on your iPhone" in x for x in self.problems()), (steps, outs))
+                    if o.get("missing") and not set(touched) & maybe:  # fine only after a delete he took back, until the phone hears from the Mac again. The task has to be back at the end
+                        t = steps[j][1]; self.assertTrue(t in hidden or ["delete", t] in steps[:j], (steps, outs)); hidden.add(t)
                         if steps[j + 1:j + 2] != [["undo"]]: maybe.add(t)
+                    if steps[j] == ["undo"] and o.get("undone") and steps[j - 1][0] == "delete": hidden.add(steps[j - 1][1])
                     self.assertFalse(o.get("lost"), o)
                     if "no" in o or "again" in o: maybe.update(touched)  # he was told that it isn't undone
             if stop: time.sleep(0.8)
         time.sleep(0.8); self.connection("ok"); self.phone(["refresh"]); self.phone(["refresh"]); self.assertEqual(self.left(), [])
         real = {i["title"]: i for i in self.v.items()}; self.assertEqual(len(real), len(self.v.items()), "a task is there twice")
         show = lambda i: {k: i[k] for k in ("status", "day", "minutes")}
+        self.assertEqual({t for t in hidden if t in want and t not in real}, set(), "a delete he took back went through")
         for t in set(want) | set(real):
             if t in maybe: continue
             self.assertEqual(show(real[t]) if t in real else None, want.get(t), t)

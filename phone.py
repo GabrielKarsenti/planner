@@ -52,6 +52,8 @@ class Phone:
         self.v, self.state, self.wake, self.lock, self.Bad, self.tidied = vault, state, wake, lock, bad, tidied
         if not vault.data: vault.attach(data)
         self.drawing = threading.Lock()
+        back = load("phone-back.json", {})  # what his undos took back, as the phone may still show it
+        self.undone, self.keep = back if isinstance(back, dict) else {}, lambda: write(data / "phone-back.json", json.dumps(self.undone).encode())
         self.owner = str(load("phone.json", {}).get("owner", "")).strip().lower()
 
     def copy(self):
@@ -101,6 +103,8 @@ class Phone:
             if not item: raise self.Bad("That task was renamed or removed on the Mac, so the change from your phone was left out.")
             moves = trail.get(o["id"]) or [[0, {}]]
             if any(item[k] != v for k, v in moves[-1][1].items()): moves = [[0, {}]]  # changed since the tidy
+            mine = self.undone.get(o["id"])  # the phone may not have seen its own undo yet, and that isn't a change on the Mac
+            if mine and time.time() - mine["at"] < 86400 and not (o.get("op") == "finish" and item["repeat"]) and all((item.get(k) or "") == v for k, v in mine["now"].items()): moves = [*moves, [0, mine["before"]]]
             for k, v in was.items():
                 if (item.get(k) or "") != (v or "") and not any(k in seen and seen[k] == (v or "") for _, seen in moves): raise self.Bad(f"“{item['title']}” changed on the Mac first, so the change from your phone was left out.")
             if isinstance(c, dict) and was.get("day", item["day"]) != item["day"] and not item["repeat"] and "day" not in c and {"time", "accepted"} & set(c): raise self.Bad(f"“{item['title']}” moved to another day before your phone reached the Mac, so the time you picked was left out.")
@@ -129,7 +133,13 @@ class Phone:
                 if key not in self.v.seen: self.v.leave_out(key); return {}
                 token = self.v.seen[key]["undo"]
                 if not token: return {}
-            self.v.take_back(token)
+            look = lambda: {i["id"]: {k: i.get(k) or "" for k in ("day", "time", "due", "status")} for i in self.v.items()}
+            before = look(); self.v.take_back(token); now = look()
+            fresh = {k: {"at": time.time(), "before": v, "now": now[k]} for k, v in before.items() if k in now and now[k] != v}
+            if fresh:
+                self.undone = {**{k: v for k, v in self.undone.items() if time.time() - v["at"] < 86400}, **fresh}
+                try: self.keep()
+                except OSError: pass  # the undo itself is saved
             if token == self.v.seen.get(key, {}).get("undo"): self.v.leave_out(key)  # asked again when the answer got lost, it's simply done
         self.wake()
         return {}

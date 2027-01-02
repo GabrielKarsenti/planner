@@ -236,16 +236,16 @@ class Storage(Case):
 
 class Widget(Case):
     def test_the_check_in_a_widget(self):
-        self.make("A", day=DAY()); self.make("R", day=DAY(), repeat="Daily"); self.phone(["refresh"], ["draw"])
+        self.make("A", day=DAY(), time="00:05"); self.make("R", day=DAY(), time="00:05", repeat="Daily"); self.phone(["refresh"], ["draw"])
         self.phone(["widget", "A"], ["widget", "R", 2]); self.phone(["widget", "R"])  # tapped again before the widget was drawn anew
         self.assertEqual((self.get("A")["status"], self.get("R")["day"], len(self.get("R")["log"])), ("Done", DAY(1), 1)); self.assertEqual(self.left(), [])
 
     def test_while_the_mac_sleeps(self):
-        self.make("A", day=DAY()); self.phone(["refresh"], ["draw"]); self.connection("silent"); out = self.phone(["widget", "A"], ["look"])
+        self.make("A", day=DAY(), time="00:05"); self.phone(["refresh"], ["draw"]); self.connection("silent"); out = self.phone(["widget", "A"], ["look"])
         self.assertLess(out[0]["ms"] + out[1]["ms"], 5000); self.assertEqual(len(self.left()), 1); self.connection("ok"); self.phone(["refresh"]); self.assertEqual(self.get("A")["status"], "Done")
 
     def test_a_task_that_is_gone(self):
-        i = self.make("A", day=DAY()); self.phone(["refresh"], ["draw"]); self.v.change([{"op": "delete", "id": i}]); self.phone(["widget", "A"]); self.assertEqual(len(self.problems()), 1); self.assertEqual(self.left(), [])
+        i = self.make("A", day=DAY(), time="00:05"); self.phone(["refresh"], ["draw"]); self.v.change([{"op": "delete", "id": i}]); self.phone(["widget", "A"]); self.assertEqual(len(self.problems()), 1); self.assertEqual(self.left(), [])
 
 
 class Reminding(Case):
